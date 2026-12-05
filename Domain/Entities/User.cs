@@ -32,6 +32,18 @@ namespace EcommerceBackend.Domain.Entities
 
         public bool IsEmailVerified { get; set; } = false;
 
+        /// <summary>Kullanıcı rolü (<c>User</c> veya <c>Admin</c>).</summary>
+        [StringLength(32)]
+        public string Role { get; set; } = "User";
+
+        public DateTime? LastPasswordChangedAt { get; set; }
+
+        public bool TwoFactorEnabled { get; set; } = false;
+
+        /// <summary>Base32 kodlu TOTP gizli anahtarı.</summary>
+        [StringLength(128)]
+        public string? TwoFactorSecret { get; set; }
+
         /// <summary>
         /// <c>logout-all-devices</c> zamanı (UTC, saniye hassasiyetinde). <c>iat</c> değeri buna eşit veya daha eski
         /// token'lar (<see cref="RevokeExceptJti"/> hariç) reddedilir (§5.6).

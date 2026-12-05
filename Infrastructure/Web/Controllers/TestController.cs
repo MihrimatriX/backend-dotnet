@@ -1,5 +1,6 @@
+using EcommerceBackend.Application.Common;
+using EcommerceBackend.Application.Options;
 using Microsoft.AspNetCore.Mvc;
-using EcommerceBackend.Application.DTOs;
 
 namespace EcommerceBackend.Infrastructure.Web.Controllers
 {
@@ -7,64 +8,87 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
     [Route("api/[controller]")]
     public class TestController : ControllerBase
     {
-        private readonly ILogger<TestController> _logger;
+        private const string ServiceName = "ecommerce-backend-dotnet";
+        private const string BackendId = "dotnet";
 
-        public TestController(ILogger<TestController> logger)
+        private readonly IHostEnvironment _env;
+
+        public TestController(IHostEnvironment env)
         {
-            _logger = logger;
+            _env = env;
         }
 
         [HttpGet("hello")]
         public ActionResult<object> Hello()
         {
-            var response = new
+            if (IsBlockedInProduction())
+                return ProductionForbidden();
+
+            return Ok(new
             {
                 message = "Hello from .NET Core!",
                 status = "success",
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 framework = ".NET 9.0",
-                version = "1.0.0"
-            };
-
-            return Ok(response);
+                version = "1.0.0",
+                backend = BackendId
+            });
         }
 
         [HttpGet("health")]
         public ActionResult<object> Health()
         {
-            var response = new
+            if (IsBlockedInProduction())
+                return ProductionForbidden();
+
+            return Ok(new
             {
                 status = "UP",
-                service = "ecommerce-backend-dotnet",
+                service = ServiceName,
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? "Development"
-            };
-
-            return Ok(response);
+                environment = _env.EnvironmentName,
+                backend = BackendId
+            });
         }
 
         [HttpGet("info")]
         public ActionResult<object> Info()
         {
-            var response = new
+            if (IsBlockedInProduction())
+                return ProductionForbidden();
+
+            return Ok(new
             {
-                service = "E-Commerce Backend API",
+                service = ServiceName,
                 version = "1.0.0",
                 framework = ".NET 9.0",
-                environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? "Development",
+                environment = _env.EnvironmentName,
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 uptime = Environment.TickCount64,
                 machine = Environment.MachineName,
-                os = Environment.OSVersion.ToString()
-            };
-
-            return Ok(response);
+                os = Environment.OSVersion.ToString(),
+                backend = BackendId
+            });
         }
 
         [HttpGet("ping")]
         public ActionResult<object> Ping()
         {
+            if (IsBlockedInProduction())
+                return ProductionForbidden();
+
             return Ok(new { message = "pong", timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
         }
+
+        private bool IsBlockedInProduction() =>
+            _env.IsProduction() && !User.IsInRole(UserRoles.Admin);
+
+        private ActionResult ProductionForbidden() =>
+            StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                message = ErrorMessages.Forbidden,
+                errorCode = ErrorCodes.Forbidden
+            });
     }
 }

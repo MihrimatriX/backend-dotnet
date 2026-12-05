@@ -11,9 +11,17 @@ public interface ICheckoutPaymentSimulator
         PaymentMethod paymentMethod,
         decimal amountTry,
         CancellationToken ct = default);
+
+    /// <summary>Sipariş iptali veya iadesinde ödeme iadesi (refund).</summary>
+    Task<PaymentRefundResult> RefundAsync(
+        string? transactionId,
+        decimal amountTry,
+        CancellationToken ct = default);
 }
 
-public sealed record PaymentAuthorizationResult(bool Approved, string MessageTr);
+public sealed record PaymentAuthorizationResult(bool Approved, string MessageTr, string? TransactionId = null);
+
+public sealed record PaymentRefundResult(bool Succeeded, string MessageTr, string? RefundId = null);
 
 public sealed class CheckoutPaymentSimulator : ICheckoutPaymentSimulator
 {
@@ -43,6 +51,21 @@ public sealed class CheckoutPaymentSimulator : ICheckoutPaymentSimulator
                 "Ödeme sağlayıcı işlemi onaylamadı. Bankanızı arayın veya farklı kart deneyin."));
         }
 
-        return Task.FromResult(new PaymentAuthorizationResult(true, "Ödeme yetkisi alındı."));
+        var txId = $"SIM-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        return Task.FromResult(new PaymentAuthorizationResult(true, "Ödeme yetkisi alındı.", txId));
+    }
+
+    public Task<PaymentRefundResult> RefundAsync(
+        string? transactionId,
+        decimal amountTry,
+        CancellationToken ct = default)
+    {
+        var refundId = $"RFD-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        _logger.LogInformation(
+            "Ödeme iadesi işlendi: TransactionId={TransactionId}, AmountTry={Amount}, RefundId={RefundId}",
+            transactionId ?? "-",
+            amountTry,
+            refundId);
+        return Task.FromResult(new PaymentRefundResult(true, "Ödeme iadesi tamamlandı.", refundId));
     }
 }

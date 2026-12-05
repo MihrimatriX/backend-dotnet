@@ -49,5 +49,10 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
         [Authorize]
         public async Task<ActionResult<BaseResponseDto<string>>> DeleteReview(int id) =>
             Respond(await _reviewService.DeleteReviewAsync(id, CurrentUserId, IsAdmin));
+
+        [HttpPost("{id}/helpful")]
+        [Authorize]
+        public async Task<ActionResult<BaseResponseDto<ReviewDto>>> ToggleHelpful(int id) =>
+            Respond(await _reviewService.ToggleHelpfulAsync(id, CurrentUserId));
     }
 }

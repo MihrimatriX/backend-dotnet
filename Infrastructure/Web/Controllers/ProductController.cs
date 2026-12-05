@@ -78,5 +78,45 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
         [Authorize(Roles = UserRoles.Admin)]
         public async Task<ActionResult<BaseResponseDto<string>>> DeleteProduct(int id) =>
             Respond(await _productService.DeleteProductAsync(id));
+
+        [HttpGet("{id}/variants")]
+        public async Task<ActionResult<BaseResponseDto<List<ProductVariantDto>>>> GetVariants(int id) =>
+            Respond(await _productService.GetVariantsAsync(id));
+
+        [HttpPost("{id}/variants")]
+        [Authorize(Roles = UserRoles.Admin)]
+        public async Task<ActionResult<BaseResponseDto<ProductVariantDto>>> CreateVariant(
+            int id,
+            [FromBody] CreateProductVariantDto dto) =>
+            RespondCreated(await _productService.CreateVariantAsync(id, dto));
+
+        [HttpPut("{id}/variants/{variantId}")]
+        [Authorize(Roles = UserRoles.Admin)]
+        public async Task<ActionResult<BaseResponseDto<ProductVariantDto>>> UpdateVariant(
+            int id,
+            int variantId,
+            [FromBody] UpdateProductVariantDto dto) =>
+            Respond(await _productService.UpdateVariantAsync(id, variantId, dto));
+
+        [HttpDelete("{id}/variants/{variantId}")]
+        [Authorize(Roles = UserRoles.Admin)]
+        public async Task<ActionResult<BaseResponseDto<string>>> DeleteVariant(int id, int variantId) =>
+            Respond(await _productService.DeleteVariantAsync(id, variantId));
+
+        [HttpGet("{id}/images")]
+        public async Task<ActionResult<BaseResponseDto<List<ProductImageDto>>>> GetImages(int id) =>
+            Respond(await _productService.GetImagesAsync(id));
+
+        [HttpPost("{id}/images")]
+        [Authorize(Roles = UserRoles.Admin)]
+        public async Task<ActionResult<BaseResponseDto<ProductImageDto>>> AddImage(
+            int id,
+            [FromBody] CreateProductImageDto dto) =>
+            RespondCreated(await _productService.AddImageAsync(id, dto));
+
+        [HttpDelete("{id}/images/{imageId}")]
+        [Authorize(Roles = UserRoles.Admin)]
+        public async Task<ActionResult<BaseResponseDto<string>>> DeleteImage(int id, int imageId) =>
+            Respond(await _productService.DeleteImageAsync(id, imageId));
     }
 }

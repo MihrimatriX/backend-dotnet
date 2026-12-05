@@ -23,6 +23,28 @@ public static class OrderStatuses
 
     public static bool IsCustomerCancellable(string status) => status is Pending or Processing;
 
+    /// <summary>
+    /// İzinli durum geçişleri (sonlu durum makinesi). <c>Cancelled</c> ve <c>Returned</c> uç durumlardır;
+    /// buradan çıkılarak çift stok iadesi yapılmasına izin verilmez.
+    /// </summary>
+    public static bool CanTransition(string previous, string next)
+    {
+        if (string.Equals(previous, next, StringComparison.Ordinal))
+            return true;
+
+        return previous switch
+        {
+            Pending => next is Processing or Shipped or Delivered or Cancelled,
+            Processing => next is Shipped or Delivered or Cancelled,
+            Shipped => next is Delivered or ReturnRequested or Returned,
+            Delivered => next is ReturnRequested or Returned,
+            ReturnRequested => next is Returned or Delivered,
+            Cancelled => false,
+            Returned => false,
+            _ => false,
+        };
+    }
+
     /// <summary>Demo lojistikte bir sonraki adım (§5.5); yoksa null.</summary>
     public static string? NextDemoStep(string status) => status switch
     {

@@ -1,5 +1,6 @@
-# Tüm stack: PostgreSQL + Redis + RabbitMQ + API + Next.js vitrin (shop)
+# Stack: PostgreSQL + Redis + RabbitMQ + API (+ isteğe bağlı --profile monitoring ile Prometheus & Grafana)
 #   docker compose up --build -d
+#   docker compose --profile monitoring up --build -d
 # Demo veri: docker exec dotnet-backend dotnet EcommerceBackend.dll seed-demo
 # Yeniden (önce temizle): docker exec dotnet-backend dotnet EcommerceBackend.dll seed-demo-force
 # (veya ./scripts/docker-up.ps1 | scripts/docker-up.sh)
@@ -100,16 +101,51 @@ services:
     volumes:
       - ./logs:/app/logs
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health/ready"]
       interval: 15s
       timeout: 5s
       retries: 8
       start_period: 120s
 
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: dotnet-prometheus
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - dotnet-backend
+    networks:
+      - dotnet-network
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: dotnet-grafana
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin_dev_change_me
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - dotnet-network
+
 volumes:
   postgres_data:
   redis_data:
   rabbitmq_data:
+  prometheus_data:
+  grafana_data:
 
 networks:
   dotnet-network:

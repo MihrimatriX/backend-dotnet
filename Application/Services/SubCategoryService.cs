@@ -1,3 +1,4 @@
+using EcommerceBackend.Application.Abstractions.Caching;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Domain.Entities;
@@ -9,10 +10,12 @@ namespace EcommerceBackend.Application.Services;
 public class SubCategoryService : ISubCategoryService
 {
     private readonly ApplicationDbContext _context;
+    private readonly ICatalogReadCache _catalogCache;
 
-    public SubCategoryService(ApplicationDbContext context)
+    public SubCategoryService(ApplicationDbContext context, ICatalogReadCache catalogCache)
     {
         _context = context;
+        _catalogCache = catalogCache;
     }
 
     /// <summary>Aktif alt kategoriler: kategori adı, sonra alt kategori adına göre.</summary>
@@ -113,6 +116,7 @@ public class SubCategoryService : ISubCategoryService
         subCategory.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
+        await _catalogCache.InvalidateCatalogListsAsync();
 
         return BaseResponseDto<SubCategoryDto>.SuccessResult("SubCategory updated successfully", ToDto(subCategory));
     }
@@ -127,6 +131,7 @@ public class SubCategoryService : ISubCategoryService
         subCategory.IsActive = false;
         subCategory.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
+        await _catalogCache.InvalidateCatalogListsAsync();
 
         return BaseResponseDto<bool>.SuccessResult("SubCategory deleted successfully", true);
     }

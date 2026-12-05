@@ -21,6 +21,13 @@ namespace EcommerceBackend.Domain.Entities
         [Range(0, double.MaxValue, ErrorMessage = "Discount must be positive")]
         public decimal Discount { get; set; } = 0;
 
+        /// <summary>Sipariş anındaki ürün adı (ürün sonradan yeniden adlandırılsa da sabit kalır).</summary>
+        [StringLength(200)]
+        public string? ProductNameSnapshot { get; set; }
+
+        /// <summary>Sipariş anındaki ürün görseli.</summary>
+        public string? ProductImageUrlSnapshot { get; set; }
+
         public decimal TotalPrice => (UnitPrice - Discount) * Quantity;
 
         // Navigation properties

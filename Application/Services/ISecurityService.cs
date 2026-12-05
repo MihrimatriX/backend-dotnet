@@ -8,6 +8,7 @@ namespace EcommerceBackend.Application.Services
         /// <param name="currentTokenId">Çağıran token'ın <c>jti</c> değeri; şifre değişince bu token geçerli kalır.</param>
         Task<BaseResponseDto<string>> ChangePasswordAsync(int userId, string? currentTokenId, ChangePasswordDto changePasswordDto);
         Task<BaseResponseDto<string>> UpdateEmailAsync(int userId, UpdateEmailDto updateEmailDto);
+        Task<BaseResponseDto<TwoFactorSetupDto>> SetupTwoFactorAsync(int userId, EnableTwoFactorDto dto);
         Task<BaseResponseDto<string>> EnableTwoFactorAsync(int userId, EnableTwoFactorDto enableTwoFactorDto);
         Task<BaseResponseDto<string>> DisableTwoFactorAsync(int userId, DisableTwoFactorDto disableTwoFactorDto);
         Task<BaseResponseDto<List<LoginHistoryDto>>> GetLoginHistoryAsync(int userId, int pageNumber = 1, int pageSize = 10);

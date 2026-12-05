@@ -14,6 +14,7 @@ namespace EcommerceBackend.Infrastructure.Web;
 public static class ApiWebSetup
 {
     public const string CorsPolicyName = "ApiCors";
+    public const string AuthRateLimitPolicyName = "auth";
 
     private static readonly string[] DefaultCorsOrigins =
     [
@@ -54,13 +55,14 @@ public static class ApiWebSetup
     }
 
     /// <summary>
-    /// IP başına sabit pencere (varsayılan dakikada 300). Sağlık, metrik ve Swagger uçları muaftır.
-    /// Aşımda 429 <c>RATE_LIMITED</c> zarfı ve <c>Retry-After</c> başlığı döner.
+    /// IP başına sabit pencere (genel varsayılan dakikada 300; kimlik uçları için daha sıkı <c>auth</c> politikası).
+    /// Sağlık, metrik ve Swagger uçları muaftır. Aşımda 429 <c>RATE_LIMITED</c> zarfı ve <c>Retry-After</c> başlığı döner.
     /// </summary>
     public static IServiceCollection AddApiRateLimiting(this IServiceCollection services, IConfiguration configuration)
     {
-        var limit = (configuration.GetSection(RateLimitOptions.SectionName).Get<RateLimitOptions>() ?? new RateLimitOptions())
-            .RequestsPerMinute;
+        var rateOptions = configuration.GetSection(RateLimitOptions.SectionName).Get<RateLimitOptions>() ?? new RateLimitOptions();
+        var limit = rateOptions.RequestsPerMinute;
+        var authLimit = rateOptions.AuthRequestsPerMinute;
 
         return services.AddRateLimiter(options =>
         {
@@ -77,6 +79,20 @@ public static class ApiWebSetup
                             QueueLimit = 0,
                             AutoReplenishment = true,
                         }));
+
+            options.AddPolicy(AuthRateLimitPolicyName, context =>
+                authLimit <= 0
+                    ? RateLimitPartition.GetNoLimiter("auth-exempt")
+                    : RateLimitPartition.GetFixedWindowLimiter(
+                        $"auth:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = authLimit,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                            AutoReplenishment = true,
+                        }));
+
             options.OnRejected = async (context, _) =>
             {
                 var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait)

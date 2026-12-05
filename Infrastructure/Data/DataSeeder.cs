@@ -357,6 +357,7 @@ namespace EcommerceBackend.Infrastructure.Data
                     Address = "Seed adresi",
                     City = "İstanbul",
                     PostalCode = "34000",
+                    Role = lower == "manager@shop.demo" ? "Admin" : "User",
                     IsEmailVerified = true,
                     IsActive = true
                 });
@@ -379,6 +380,7 @@ namespace EcommerceBackend.Infrastructure.Data
                     Address = "Admin Adresi",
                     City = "İstanbul",
                     PostalCode = "34000",
+                    Role = "Admin",
                     IsEmailVerified = true,
                     IsActive = true
                 },
@@ -471,14 +473,15 @@ namespace EcommerceBackend.Infrastructure.Data
 
             foreach (var product in products)
             {
-                var reviewCount = _random.Next(2, 6);
+                var reviewCount = Math.Min(_random.Next(2, 6), users.Count);
+                var selectedUsers = users.OrderBy(_ => _random.Next()).Take(reviewCount);
 
-                for (int i = 0; i < reviewCount; i++)
+                foreach (var user in selectedUsers)
                 {
-                    var user = users[_random.Next(users.Count)];
                     var rating = _random.Next(1, 6); // 1-5 arası puan
                     var title = reviewTitles[_random.Next(reviewTitles.Length)];
                     var comment = reviewComments[_random.Next(reviewComments.Length)];
+                    var isHelpful = _random.Next(2) == 1;
 
                     reviews.Add(new Review
                     {
@@ -488,7 +491,8 @@ namespace EcommerceBackend.Infrastructure.Data
                         Title = title,
                         Comment = comment,
                         IsVerified = _random.Next(2) == 1, // %50 doğrulanmış
-                        IsHelpful = _random.Next(2) == 1, // %50 faydalı
+                        IsHelpful = isHelpful,
+                        HelpfulCount = isHelpful ? 1 : 0,
                         IsActive = true,
                         CreatedAt = DateTime.UtcNow.AddDays(-_random.Next(1, 365)), // Son 1 yıl içinde
                         UpdatedAt = DateTime.UtcNow.AddDays(-_random.Next(1, 365))

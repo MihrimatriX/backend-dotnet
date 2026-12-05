@@ -15,6 +15,7 @@ public static class AuthClaimTypes
     public const string Role = "role";
     public const string TokenId = JwtRegisteredClaimNames.Jti;
     public const string IssuedAt = JwtRegisteredClaimNames.Iat;
+    public const string Expiration = JwtRegisteredClaimNames.Exp;
 }
 
 public static class ClaimsPrincipalExtensions
@@ -31,5 +32,11 @@ public static class ClaimsPrincipalExtensions
     public static long? GetIssuedAtUnixSeconds(this ClaimsPrincipal principal) =>
         long.TryParse(principal.FindFirst(AuthClaimTypes.IssuedAt)?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var iat)
             ? iat
+            : null;
+
+    /// <summary><c>exp</c> (UTC); yoksa null.</summary>
+    public static DateTime? GetExpirationUtc(this ClaimsPrincipal principal) =>
+        long.TryParse(principal.FindFirst(AuthClaimTypes.Expiration)?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var exp)
+            ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime
             : null;
 }

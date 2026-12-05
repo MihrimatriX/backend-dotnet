@@ -14,6 +14,7 @@ namespace EcommerceBackend.Application.Services
         Task<BaseResponseDto<string>> CancelOrderAsync(int orderId, int userId, string? reason);
         Task<BaseResponseDto<OrderDto>> RequestReturnAsync(int orderId, int userId, string reason);
         Task<BaseResponseDto<OrderDto>> AdvanceDemoFulfillmentAsync(int orderId, int userId);
+        Task<BaseResponseDto<OrderInvoiceDto>> GetOrderInvoiceAsync(int orderId, int userId, bool isAdmin);
         Task<BaseResponseDto<List<OrderDto>>> GetAllOrdersAsync(int pageNumber, int pageSize);
     }
 }

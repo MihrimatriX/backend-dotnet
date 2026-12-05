@@ -37,12 +37,22 @@ public static class ErrorCodes
     public const string EmailTaken = "EMAIL_TAKEN";
     public const string InvalidPassword = "INVALID_PASSWORD";
     public const string InvalidImport = "INVALID_IMPORT";
+    public const string InvalidRefreshToken = "INVALID_REFRESH_TOKEN";
+    public const string InvalidToken = "INVALID_TOKEN";
+    public const string TwoFactorRequired = "TWO_FACTOR_REQUIRED";
+    public const string InvalidTwoFactorCode = "INVALID_TWO_FACTOR_CODE";
+    public const string TwoFactorNotConfigured = "TWO_FACTOR_NOT_CONFIGURED";
+    public const string CannotModifySelf = "CANNOT_MODIFY_SELF";
+    public const string InvalidRole = "INVALID_ROLE";
 
     // Katalog
     public const string CategoryExists = "CATEGORY_EXISTS";
     public const string SubCategoryExists = "SUBCATEGORY_EXISTS";
     public const string IdMismatch = "ID_MISMATCH";
     public const string InvalidDateRange = "INVALID_DATE_RANGE";
+    public const string VariantNotFound = "VARIANT_NOT_FOUND";
+    public const string DuplicateSku = "DUPLICATE_SKU";
+    public const string ImageNotFound = "IMAGE_NOT_FOUND";
 
     // Sepet ve favori
     public const string InvalidQuantity = "INVALID_QUANTITY";
@@ -55,6 +65,14 @@ public static class ErrorCodes
     // Ödeme yöntemi
     public const string InvalidCardNumber = "INVALID_CARD_NUMBER";
     public const string CardExpired = "CARD_EXPIRED";
+
+    // Kupon
+    public const string CouponNotFound = "COUPON_NOT_FOUND";
+    public const string CouponExists = "COUPON_EXISTS";
+    public const string CouponInvalid = "COUPON_INVALID";
+    public const string CouponExpired = "COUPON_EXPIRED";
+    public const string CouponUsageLimitReached = "COUPON_USAGE_LIMIT_REACHED";
+    public const string CouponMinOrderNotMet = "COUPON_MIN_ORDER_NOT_MET";
 
     // Sipariş
     public const string IdempotencyKeyInvalid = "IDEMPOTENCY_KEY_INVALID";
@@ -70,9 +88,15 @@ public static class ErrorCodes
     public const string DemoFulfillmentDisabled = "DEMO_FULFILLMENT_DISABLED";
     public const string DemoAdvanceInvalidState = "DEMO_ADVANCE_INVALID_STATE";
     public const string InvalidStatus = "INVALID_STATUS";
+    public const string InvalidStatusTransition = "INVALID_STATUS_TRANSITION";
 
     // Yorum
     public const string ReviewExists = "REVIEW_EXISTS";
+
+    // Yardım & destek
+    public const string TicketNotFound = "TICKET_NOT_FOUND";
+    public const string FaqNotFound = "FAQ_NOT_FOUND";
+    public const string OutboxMessageNotFound = "OUTBOX_MESSAGE_NOT_FOUND";
 }
 
 /// <summary>Çerçeve seviyesindeki hatalarda kullanılan sabit metinler (§1.2).</summary>

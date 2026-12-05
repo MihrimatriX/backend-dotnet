@@ -28,6 +28,10 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
         public async Task<ActionResult<BaseResponseDto<OrderDto>>> GetOrderById(int id) =>
             Respond(await _orderService.GetOrderByIdAsync(id, CurrentUserId));
 
+        [HttpGet("{id}/invoice")]
+        public async Task<ActionResult<BaseResponseDto<OrderInvoiceDto>>> GetOrderInvoice(int id) =>
+            Respond(await _orderService.GetOrderInvoiceAsync(id, CurrentUserId, IsAdmin));
+
         /// <summary>201 + sipariş; aynı <c>Idempotency-Key</c> tekrarında 200 + ilk sipariş.</summary>
         [HttpPost]
         public async Task<ActionResult<BaseResponseDto<OrderDto>>> CreateOrder(

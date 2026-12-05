@@ -1,5 +1,8 @@
+using EcommerceBackend.Application.Abstractions.Email;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace EcommerceBackend.IntegrationTests.Support;
 
@@ -12,6 +15,8 @@ public sealed class EcommerceWebApplicationFactory : WebApplicationFactory<Progr
     private readonly string _redisConnectionString;
     private readonly string _rabbitHost;
     private readonly ushort _rabbitPort;
+
+    public InMemoryEmailCapture EmailCapture { get; } = new();
 
     public EcommerceWebApplicationFactory(
         string postgresConnectionString,
@@ -38,14 +43,14 @@ public sealed class EcommerceWebApplicationFactory : WebApplicationFactory<Progr
         builder.UseSetting("Database:Provider", "Npgsql");
         builder.UseSetting("Redis:ConnectionString", _redisConnectionString);
         builder.UseSetting("Redis:InstanceName", "Test:");
-        // Sipariş sonrası olay yayını gerçek AMQP’ye bağlı kalmasın (Publish hatası → 400 görünür).
-        builder.UseSetting("RabbitMq:Transport", "InMemory");
+        builder.UseSetting("RabbitMq:Transport", "RabbitMq");
         builder.UseSetting("RabbitMq:Host", _rabbitHost);
         builder.UseSetting("RabbitMq:Port", _rabbitPort.ToString());
         builder.UseSetting("RabbitMq:VirtualHost", "/");
         builder.UseSetting("RabbitMq:Username", "ecommerce");
         builder.UseSetting("RabbitMq:Password", "ecommerce_test");
         builder.UseSetting("Checkout:SimulatedPaymentDeclinePercent", "0");
+        builder.UseSetting("Checkout:DemoFulfillmentEnabled", "true");
         builder.UseSetting("Jwt:Key", "integration-test-secret-key-at-least-32-chars-long!!");
         builder.UseSetting("Jwt:Issuer", "EcommerceBackend");
         builder.UseSetting("Jwt:Audience", "EcommerceUsers");
@@ -53,5 +58,11 @@ public sealed class EcommerceWebApplicationFactory : WebApplicationFactory<Progr
         builder.UseSetting("Logging:LogLevel:Default", "Warning");
         builder.UseSetting("Logging:LogLevel:Microsoft.AspNetCore", "Warning");
         builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore", "Warning");
+
+        builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IEmailSender>();
+            services.AddSingleton<IEmailSender>(EmailCapture);
+        });
     }
 }

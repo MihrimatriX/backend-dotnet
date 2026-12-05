@@ -17,6 +17,12 @@ public sealed class OutboxMessage : BaseEntity
 
     public int Attempts { get; set; } = 0;
 
+    /// <summary>Üstel geri çekilme (exponential backoff) sonrası bir sonraki deneme zamanı.</summary>
+    public DateTime? NextAttemptAtUtc { get; set; }
+
+    /// <summary>Çoklu kopya kilidi için kiralama süresi (lease).</summary>
+    public DateTime? LockedUntilUtc { get; set; }
+
     [StringLength(2000)]
     public string? LastError { get; set; }
 }

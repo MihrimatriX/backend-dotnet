@@ -1,3 +1,4 @@
+using EcommerceBackend.Application.Abstractions.Email;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Domain.Entities;
@@ -9,13 +10,20 @@ namespace EcommerceBackend.Application.Services
     public class HelpSupportService : IHelpSupportService
     {
         private const string ContactThanks = "Thank you for your message. We will get back to you soon.";
+        private static readonly string[] AllowedTicketStatuses = ["Open", "InProgress", "Resolved", "Closed"];
+        private static readonly string[] AllowedPriorities = ["Low", "Medium", "High", "Urgent"];
 
         private readonly ApplicationDbContext _context;
+        private readonly IEmailSender _emailSender;
         private readonly ILogger<HelpSupportService> _logger;
 
-        public HelpSupportService(ApplicationDbContext context, ILogger<HelpSupportService> logger)
+        public HelpSupportService(
+            ApplicationDbContext context,
+            IEmailSender emailSender,
+            ILogger<HelpSupportService> logger)
         {
             _context = context;
+            _emailSender = emailSender;
             _logger = logger;
         }
 
@@ -61,9 +69,7 @@ namespace EcommerceBackend.Application.Services
                 Title = createHelpArticleDto.Title,
                 Content = createHelpArticleDto.Content,
                 Category = createHelpArticleDto.Category,
-                Tags = string.Join(",", (createHelpArticleDto.Tags ?? new List<string>())
-                    .Select(t => t.Trim())
-                    .Where(t => t.Length > 0)),
+                Tags = FormatTags(createHelpArticleDto.Tags),
                 ViewCount = 0,
                 IsPublished = createHelpArticleDto.IsPublished,
                 IsActive = true,
@@ -75,6 +81,38 @@ namespace EcommerceBackend.Application.Services
             await _context.SaveChangesAsync();
 
             return BaseResponseDto<HelpArticleDto>.SuccessResult("Help article created successfully", ToDto(article));
+        }
+
+        public async Task<BaseResponseDto<HelpArticleDto>> UpdateHelpArticleAsync(int articleId, UpdateHelpArticleDto dto)
+        {
+            var article = await _context.HelpArticles.FirstOrDefaultAsync(ha => ha.Id == articleId && ha.IsActive);
+            if (article == null)
+                return BaseResponseDto<HelpArticleDto>.NotFound("Help article not found", ErrorCodes.ArticleNotFound);
+
+            article.Title = dto.Title.Trim();
+            article.Content = dto.Content;
+            article.Category = dto.Category.Trim();
+            if (dto.Tags != null)
+                article.Tags = FormatTags(dto.Tags);
+            if (dto.IsPublished is { } pub)
+                article.IsPublished = pub;
+            article.UpdatedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync();
+            return BaseResponseDto<HelpArticleDto>.SuccessResult("Help article updated successfully", ToDto(article));
+        }
+
+        public async Task<BaseResponseDto<string>> DeleteHelpArticleAsync(int articleId)
+        {
+            var article = await _context.HelpArticles.FirstOrDefaultAsync(ha => ha.Id == articleId && ha.IsActive);
+            if (article == null)
+                return BaseResponseDto<string>.NotFound("Help article not found", ErrorCodes.ArticleNotFound);
+
+            article.IsActive = false;
+            article.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult("Help article deleted successfully", "Help article deleted successfully");
         }
 
         public async Task<BaseResponseDto<SupportTicketDto>> CreateSupportTicketAsync(int userId, CreateSupportTicketDto createSupportTicketDto)
@@ -128,6 +166,153 @@ namespace EcommerceBackend.Application.Services
                 "Support tickets retrieved successfully",
                 await QueryTicketsAsync(_context.SupportTickets.Where(st => st.UserId == userId && st.IsActive), Paging.Normalize(pageNumber, pageSize)));
 
+        public async Task<BaseResponseDto<SupportTicketDto>> GetSupportTicketByIdAsync(int ticketId, int userId, bool isAdmin)
+        {
+            var tickets = await QueryTicketsAsync(
+                _context.SupportTickets.Where(st => st.Id == ticketId && st.IsActive),
+                new Paging(1, 1));
+            var ticket = tickets.FirstOrDefault();
+            if (ticket == null)
+                return BaseResponseDto<SupportTicketDto>.NotFound("Support ticket not found", ErrorCodes.TicketNotFound);
+
+            if (!isAdmin && ticket.UserId != userId)
+                return BaseResponseDto<SupportTicketDto>.Forbidden("You can only view your own support tickets");
+
+            return BaseResponseDto<SupportTicketDto>.SuccessResult("Support ticket retrieved successfully", ticket);
+        }
+
+        public async Task<BaseResponseDto<SupportMessageDto>> AddSupportMessageAsync(
+            int ticketId,
+            int userId,
+            bool isAdmin,
+            AddSupportMessageDto dto)
+        {
+            var ticket = await _context.SupportTickets.FirstOrDefaultAsync(st => st.Id == ticketId && st.IsActive);
+            if (ticket == null)
+                return BaseResponseDto<SupportMessageDto>.NotFound("Support ticket not found", ErrorCodes.TicketNotFound);
+
+            if (!isAdmin && ticket.UserId != userId)
+                return BaseResponseDto<SupportMessageDto>.Forbidden("You can only reply to your own support tickets");
+
+            var sender = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && u.IsActive);
+            if (sender == null)
+                return BaseResponseDto<SupportMessageDto>.NotFound("User not found", ErrorCodes.UserNotFound);
+
+            var now = DateTime.UtcNow;
+            var message = new SupportMessage
+            {
+                TicketId = ticketId,
+                UserId = userId,
+                Message = dto.Message.Trim(),
+                IsFromSupport = isAdmin,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            _context.SupportMessages.Add(message);
+            ticket.UpdatedAt = now;
+            if (isAdmin && ticket.Status == "Open")
+                ticket.Status = "InProgress";
+
+            if (isAdmin && ticket.UserId != userId)
+            {
+                _context.Notifications.Add(new Notification
+                {
+                    UserId = ticket.UserId,
+                    Title = "Destek talebinize yanıt geldi",
+                    Message = $"#{ticket.Id} ({ticket.Subject}) destek talebinize yeni bir yanıt eklendi.",
+                    Type = "Support",
+                    ActionUrl = $"/support/tickets/{ticket.Id}",
+                    IsRead = false,
+                    IsActive = true,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                });
+            }
+
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<SupportMessageDto>.SuccessResult(
+                "Support message added successfully",
+                new SupportMessageDto
+                {
+                    Id = message.Id,
+                    TicketId = message.TicketId,
+                    UserId = message.UserId,
+                    UserName = $"{sender.FirstName} {sender.LastName}".Trim(),
+                    Message = message.Message,
+                    IsFromSupport = message.IsFromSupport,
+                    CreatedAt = message.CreatedAt,
+                });
+        }
+
+        public async Task<BaseResponseDto<SupportTicketDto>> UpdateSupportTicketAsync(int ticketId, UpdateSupportTicketDto dto)
+        {
+            var ticket = await _context.SupportTickets.FirstOrDefaultAsync(st => st.Id == ticketId && st.IsActive);
+            if (ticket == null)
+                return BaseResponseDto<SupportTicketDto>.NotFound("Support ticket not found", ErrorCodes.TicketNotFound);
+
+            var now = DateTime.UtcNow;
+            var statusChanged = false;
+            if (!string.IsNullOrWhiteSpace(dto.Status))
+            {
+                var canonicalStatus = AllowedTicketStatuses.FirstOrDefault(s =>
+                    string.Equals(s, dto.Status.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (canonicalStatus == null)
+                {
+                    return BaseResponseDto<SupportTicketDto>.Fail(
+                        $"Invalid ticket status. Allowed: {string.Join(", ", AllowedTicketStatuses)}.",
+                        ErrorCodes.InvalidStatus);
+                }
+
+                statusChanged = !string.Equals(ticket.Status, canonicalStatus, StringComparison.Ordinal);
+                ticket.Status = canonicalStatus;
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.Priority))
+            {
+                var canonicalPriority = AllowedPriorities.FirstOrDefault(p =>
+                    string.Equals(p, dto.Priority.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (canonicalPriority == null)
+                {
+                    return BaseResponseDto<SupportTicketDto>.Fail(
+                        $"Invalid priority. Allowed: {string.Join(", ", AllowedPriorities)}.",
+                        ErrorCodes.ValidationError);
+                }
+                ticket.Priority = canonicalPriority;
+            }
+
+            if (dto.AssignedTo != null)
+                ticket.AssignedTo = string.IsNullOrWhiteSpace(dto.AssignedTo) ? null : dto.AssignedTo.Trim();
+
+            ticket.UpdatedAt = now;
+
+            if (statusChanged)
+            {
+                _context.Notifications.Add(new Notification
+                {
+                    UserId = ticket.UserId,
+                    Title = "Destek talebi durumu güncellendi",
+                    Message = $"#{ticket.Id} ({ticket.Subject}) destek talebinizin durumu '{ticket.Status}' olarak güncellendi.",
+                    Type = "Support",
+                    ActionUrl = $"/support/tickets/{ticket.Id}",
+                    IsRead = false,
+                    IsActive = true,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                });
+            }
+
+            await _context.SaveChangesAsync();
+
+            var updated = (await QueryTicketsAsync(
+                _context.SupportTickets.Where(st => st.Id == ticketId),
+                new Paging(1, 1))).First();
+
+            return BaseResponseDto<SupportTicketDto>.SuccessResult("Support ticket updated successfully", updated);
+        }
+
         public async Task<BaseResponseDto<List<FaqDto>>> GetFaqsAsync(string? category = null, int pageNumber = 1, int pageSize = 10)
         {
             var paging = Paging.Normalize(pageNumber, pageSize);
@@ -140,31 +325,152 @@ namespace EcommerceBackend.Application.Services
                 .ThenByDescending(f => f.Id)
                 .Skip(paging.Skip)
                 .Take(paging.PageSize)
-                .Select(f => new FaqDto
-                {
-                    Id = f.Id,
-                    Question = f.Question,
-                    Answer = f.Answer,
-                    Category = f.Category,
-                    ViewCount = f.ViewCount,
-                    IsPublished = f.IsPublished,
-                    CreatedAt = f.CreatedAt,
-                    UpdatedAt = f.UpdatedAt
-                })
+                .Select(f => ToFaqDto(f))
                 .ToListAsync();
 
             return BaseResponseDto<List<FaqDto>>.SuccessResult("FAQs retrieved successfully", faqs);
         }
 
-        /// <summary>Kalıcı kayıt yok; yalnızca loglanır (§4.15).</summary>
-        public Task<BaseResponseDto<string>> SubmitContactFormAsync(ContactFormDto contactFormDto)
+        public async Task<BaseResponseDto<FaqDto>> GetFaqByIdAsync(int faqId)
         {
-            _logger.LogInformation(
-                "Contact form received: category={Category}, subject={Subject}, email={Email}",
-                contactFormDto.Category, contactFormDto.Subject, contactFormDto.Email);
+            var faq = await _context.Faqs.FirstOrDefaultAsync(f => f.Id == faqId && f.IsPublished && f.IsActive);
+            if (faq == null)
+                return BaseResponseDto<FaqDto>.NotFound("FAQ not found", ErrorCodes.FaqNotFound);
 
-            return Task.FromResult(BaseResponseDto<string>.SuccessResult("Contact form submitted successfully", ContactThanks));
+            faq.ViewCount++;
+            faq.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<FaqDto>.SuccessResult("FAQ retrieved successfully", ToFaqDto(faq));
         }
+
+        public async Task<BaseResponseDto<FaqDto>> CreateFaqAsync(CreateFaqDto dto)
+        {
+            var now = DateTime.UtcNow;
+            var faq = new Faq
+            {
+                Question = dto.Question.Trim(),
+                Answer = dto.Answer.Trim(),
+                Category = dto.Category.Trim(),
+                ViewCount = 0,
+                IsPublished = dto.IsPublished,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            _context.Faqs.Add(faq);
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<FaqDto>.SuccessResult("FAQ created successfully", ToFaqDto(faq));
+        }
+
+        public async Task<BaseResponseDto<FaqDto>> UpdateFaqAsync(int faqId, UpdateFaqDto dto)
+        {
+            var faq = await _context.Faqs.FirstOrDefaultAsync(f => f.Id == faqId && f.IsActive);
+            if (faq == null)
+                return BaseResponseDto<FaqDto>.NotFound("FAQ not found", ErrorCodes.FaqNotFound);
+
+            faq.Question = dto.Question.Trim();
+            faq.Answer = dto.Answer.Trim();
+            faq.Category = dto.Category.Trim();
+            if (dto.IsPublished is { } pub)
+                faq.IsPublished = pub;
+            faq.UpdatedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync();
+            return BaseResponseDto<FaqDto>.SuccessResult("FAQ updated successfully", ToFaqDto(faq));
+        }
+
+        public async Task<BaseResponseDto<string>> DeleteFaqAsync(int faqId)
+        {
+            var faq = await _context.Faqs.FirstOrDefaultAsync(f => f.Id == faqId && f.IsActive);
+            if (faq == null)
+                return BaseResponseDto<string>.NotFound("FAQ not found", ErrorCodes.FaqNotFound);
+
+            faq.IsActive = false;
+            faq.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult("FAQ deleted successfully", "FAQ deleted successfully");
+        }
+
+        /// <summary>İletişim formu veritabanına kaydedilir ve e-posta bildirim akışına iletilir.</summary>
+        public async Task<BaseResponseDto<string>> SubmitContactFormAsync(ContactFormDto contactFormDto)
+        {
+            var now = DateTime.UtcNow;
+            var entity = new ContactMessage
+            {
+                Name = contactFormDto.Name.Trim(),
+                Email = AuthService.NormalizeEmail(contactFormDto.Email),
+                Phone = string.IsNullOrWhiteSpace(contactFormDto.Phone) ? null : contactFormDto.Phone.Trim(),
+                Subject = contactFormDto.Subject.Trim(),
+                Message = contactFormDto.Message.Trim(),
+                Category = string.IsNullOrWhiteSpace(contactFormDto.Category) ? "General" : contactFormDto.Category.Trim(),
+                IsReviewed = false,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            _context.ContactMessages.Add(entity);
+            await _context.SaveChangesAsync();
+
+            _logger.LogInformation(
+                "Contact form persisted: id={Id}, category={Category}, subject={Subject}, email={Email}",
+                entity.Id, entity.Category, entity.Subject, entity.Email);
+
+            await _emailSender.SendAsync(
+                entity.Email,
+                $"Mesajınız alındı: {entity.Subject}",
+                $"Merhaba {entity.Name}, iletişim mesajınız (#{entity.Id}) destek ekibimize iletildi.");
+
+            return BaseResponseDto<string>.SuccessResult("Contact form submitted successfully", ContactThanks);
+        }
+
+        public async Task<BaseResponseDto<List<ContactMessageDto>>> GetContactMessagesAdminAsync(int pageNumber = 1, int pageSize = 20)
+        {
+            var paging = Paging.Normalize(pageNumber, pageSize);
+            var messages = await _context.ContactMessages
+                .AsNoTracking()
+                .Where(m => m.IsActive)
+                .OrderByDescending(m => m.CreatedAt)
+                .ThenByDescending(m => m.Id)
+                .Skip(paging.Skip)
+                .Take(paging.PageSize)
+                .Select(m => new ContactMessageDto
+                {
+                    Id = m.Id,
+                    Name = m.Name,
+                    Email = m.Email,
+                    Phone = m.Phone,
+                    Subject = m.Subject,
+                    Message = m.Message,
+                    Category = m.Category,
+                    IsReviewed = m.IsReviewed,
+                    CreatedAt = m.CreatedAt,
+                })
+                .ToListAsync();
+
+            return BaseResponseDto<List<ContactMessageDto>>.SuccessResult("Contact messages retrieved successfully", messages);
+        }
+
+        private static string FormatTags(IEnumerable<string>? tags) =>
+            string.Join(",", (tags ?? [])
+                .Select(t => t.Trim())
+                .Where(t => t.Length > 0));
+
+        private static FaqDto ToFaqDto(Faq f) => new()
+        {
+            Id = f.Id,
+            Question = f.Question,
+            Answer = f.Answer,
+            Category = f.Category,
+            ViewCount = f.ViewCount,
+            IsPublished = f.IsPublished,
+            CreatedAt = f.CreatedAt,
+            UpdatedAt = f.UpdatedAt
+        };
 
         private static Task<List<SupportTicketDto>> QueryTicketsAsync(IQueryable<SupportTicket> query, Paging paging) =>
             query

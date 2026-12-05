@@ -23,6 +23,8 @@ namespace EcommerceBackend.Domain.Entities
 
         public bool IsHelpful { get; set; } = false;
 
+        public int HelpfulCount { get; set; } = 0;
+
         // Navigation properties
         public virtual User User { get; set; } = null!;
         public virtual Product Product { get; set; } = null!;
