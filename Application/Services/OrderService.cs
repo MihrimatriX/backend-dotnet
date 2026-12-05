@@ -1,12 +1,16 @@
+using System.Text.Json;
+using EcommerceBackend.Application.Abstractions.Caching;
 using EcommerceBackend.Application.Abstractions.Messaging;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Application.IntegrationEvents;
 using EcommerceBackend.Application.Options;
 using EcommerceBackend.Application.Orders;
+using EcommerceBackend.Application.Serialization;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using EcommerceBackend.Infrastructure.Repositories;
+using EcommerceBackend.Infrastructure.Web.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -22,7 +26,9 @@ public class OrderService : IOrderService
     private readonly IOrderRepository _orderRepository;
     private readonly IIntegrationEventPublisher _integrationEvents;
     private readonly ICartService _cartService;
+    private readonly ICouponService _couponService;
     private readonly ICheckoutPaymentSimulator _paymentSimulator;
+    private readonly ICatalogReadCache _catalogCache;
     private readonly CheckoutOptions _checkoutOptions;
 
     public OrderService(
@@ -30,14 +36,18 @@ public class OrderService : IOrderService
         IOrderRepository orderRepository,
         IIntegrationEventPublisher integrationEvents,
         ICartService cartService,
+        ICouponService couponService,
         ICheckoutPaymentSimulator paymentSimulator,
+        ICatalogReadCache catalogCache,
         IOptions<CheckoutOptions> checkoutOptions)
     {
         _context = context;
         _orderRepository = orderRepository;
         _integrationEvents = integrationEvents;
         _cartService = cartService;
+        _couponService = couponService;
         _paymentSimulator = paymentSimulator;
+        _catalogCache = catalogCache;
         _checkoutOptions = checkoutOptions.Value;
     }
 
@@ -55,7 +65,7 @@ public class OrderService : IOrderService
             : BaseResponseDto<OrderDto>.SuccessResult("Sipariş getirildi", ToDto(order));
     }
 
-    /// <summary>Sipariş oluşturma akışı (§5.2).</summary>
+    /// <summary>Sipariş oluşturma akışı (§5.2): ayrı fatura adresi, kupon, snapshot ve önbellek temizliği dahil.</summary>
     public async Task<BaseResponseDto<OrderDto>> CreateOrderAsync(int userId, CreateOrderDto createOrderDto, string? idempotencyKey)
     {
         // 1. Idempotency-Key: kırpılır, küçük harfe çevrilir; aynı kullanıcı + anahtar → ilk sipariş 200 ile döner.
@@ -80,11 +90,20 @@ public class OrderService : IOrderService
         if (lines.Count == 0)
             return BaseResponseDto<OrderDto>.Fail("Sepette ürün yok.", ErrorCodes.EmptyOrder);
 
-        // 3–4. Adres ve ödeme yöntemi kullanıcıya ait ve aktif olmalı.
+        // 3–4. Teslimat/fatura adresi ve ödeme yöntemi kullanıcıya ait ve aktif olmalı.
         var shippingAddress = await _context.Addresses.FirstOrDefaultAsync(a =>
             a.Id == createOrderDto.ShippingAddressId && a.UserId == userId && a.IsActive);
         if (shippingAddress == null)
             return BaseResponseDto<OrderDto>.Fail("Teslimat adresi geçersiz veya size ait değil.", ErrorCodes.InvalidAddress);
+
+        var billingAddress = shippingAddress;
+        if (createOrderDto.BillingAddressId is { } billingId && billingId != shippingAddress.Id)
+        {
+            billingAddress = await _context.Addresses.FirstOrDefaultAsync(a =>
+                a.Id == billingId && a.UserId == userId && a.IsActive);
+            if (billingAddress == null)
+                return BaseResponseDto<OrderDto>.Fail("Fatura adresi geçersiz veya size ait değil.", ErrorCodes.InvalidAddress);
+        }
 
         var paymentMethod = await _context.PaymentMethods.FirstOrDefaultAsync(pm =>
             pm.Id == createOrderDto.PaymentMethodId && pm.UserId == userId && pm.IsActive);
@@ -96,14 +115,25 @@ public class OrderService : IOrderService
         if (cartError != null)
             return cartError;
 
-        // 6. Tek transaction: stok, ödeme simülasyonu, sipariş, sepet temizliği, bildirim ve olay (outbox).
+        // 6. Tek transaction: stok, kupon, ödeme simülasyonu, sipariş snapshot'ı, sepet temizliği, bildirim ve outbox.
         try
         {
             var strategy = _context.Database.CreateExecutionStrategy();
             var (order, error) = await strategy.ExecuteAsync(() =>
-                CheckoutAsync(userId, createOrderDto.Notes, key, lines, shippingAddress, paymentMethod));
+                CheckoutAsync(
+                    userId,
+                    createOrderDto.Notes,
+                    createOrderDto.CouponCode,
+                    key,
+                    lines,
+                    shippingAddress,
+                    billingAddress,
+                    paymentMethod));
             if (error != null)
                 return error;
+
+            await _catalogCache.InvalidateCatalogListsAsync();
+            MetricsController.IncrementOrders(OrderStatuses.Pending);
 
             var created = await _orderRepository.GetOrderByIdAsync(order!.Id);
             return BaseResponseDto<OrderDto>.SuccessResult("Siparişiniz alındı", ToDto(created!));
@@ -127,9 +157,11 @@ public class OrderService : IOrderService
     private async Task<(Order? Order, BaseResponseDto<OrderDto>? Error)> CheckoutAsync(
         int userId,
         string? notes,
+        string? couponCode,
         string? idempotencyKey,
         IReadOnlyList<(int ProductId, int Quantity)> lines,
         Address shippingAddress,
+        Address billingAddress,
         PaymentMethod paymentMethod)
     {
         await using var transaction = await _context.Database.BeginTransactionAsync();
@@ -146,8 +178,11 @@ public class OrderService : IOrderService
             UserId = userId,
             Status = OrderStatuses.Pending,
             ShippingAddressId = shippingAddress.Id,
-            BillingAddressId = shippingAddress.Id,
+            BillingAddressId = billingAddress.Id,
             PaymentMethodId = paymentMethod.Id,
+            ShippingAddressSnapshotJson = JsonSerializer.Serialize(AddressService.ToDto(shippingAddress), ApiJson.Options),
+            BillingAddressSnapshotJson = JsonSerializer.Serialize(AddressService.ToDto(billingAddress), ApiJson.Options),
+            PaymentMethodSnapshotJson = JsonSerializer.Serialize(PaymentMethodService.ToDto(paymentMethod), ApiJson.Options),
             Notes = string.IsNullOrWhiteSpace(notes) ? null : notes.Trim(),
             IdempotencyKey = idempotencyKey,
             CreatedAt = now,
@@ -170,13 +205,30 @@ public class OrderService : IOrderService
                 Quantity = quantity,
                 UnitPrice = unitPrice,
                 Discount = 0,
+                ProductNameSnapshot = product.ProductName,
+                ProductImageUrlSnapshot = product.ImageUrl,
                 CreatedAt = now,
                 UpdatedAt = now,
             });
             subtotal += unitPrice * quantity;
         }
 
-        var (_, _, grandTotal) = ShippingQuote.Calculate(subtotal, _checkoutOptions);
+        subtotal = Math.Round(subtotal, 2, MidpointRounding.AwayFromZero);
+
+        Coupon? appliedCoupon = null;
+        decimal discountAmount = 0m;
+        if (!string.IsNullOrWhiteSpace(couponCode))
+        {
+            var (coupon, computedDiscount, couponError) = await _couponService.EvaluateForCheckoutAsync(couponCode, subtotal);
+            if (couponError != null)
+                return (null, couponError);
+
+            appliedCoupon = coupon;
+            discountAmount = computedDiscount;
+        }
+
+        var discountedSubtotal = Math.Round(Math.Max(0m, subtotal - discountAmount), 2, MidpointRounding.AwayFromZero);
+        var (_, shippingFee, grandTotal) = ShippingQuote.Calculate(discountedSubtotal, _checkoutOptions);
         var payment = await _paymentSimulator.AuthorizeAsync(paymentMethod, grandTotal);
         if (!payment.Approved)
             return (null, CheckoutFailed(payment.MessageTr));
@@ -188,12 +240,28 @@ public class OrderService : IOrderService
             products[productId].UpdatedAt = now;
         }
 
+        if (appliedCoupon != null)
+        {
+            appliedCoupon.CurrentUsageCount += 1;
+            appliedCoupon.UpdatedAt = now;
+            order.CouponCode = appliedCoupon.Code;
+        }
+
+        order.SubtotalAmount = subtotal;
+        order.DiscountAmount = discountAmount;
+        order.ShippingFee = shippingFee;
         order.TotalAmount = grandTotal;
+        order.TaxAmount = CalculateIncludedTax(grandTotal, _checkoutOptions.VatRatePercent);
+        order.PaymentTransactionId = payment.TransactionId;
+        order.PaymentStatus = "Authorized";
+
         _context.Orders.Add(order);
         _context.CartItems.RemoveRange(await _context.CartItems.Where(c => c.UserId == userId).ToListAsync());
         await _context.SaveChangesAsync();
 
-        _context.Notifications.Add(OrderNotifications.Placed(order));
+        if (await ShouldSendOrderNotificationsAsync(userId))
+            _context.Notifications.Add(OrderNotifications.Placed(order));
+
         await _integrationEvents.PublishAsync(new OrderPlacedIntegrationEvent(
             order.Id,
             order.OrderNumber,
@@ -237,7 +305,7 @@ public class OrderService : IOrderService
         return null;
     }
 
-    /// <summary>Yönetici durum güncellemesi (§5.4).</summary>
+    /// <summary>Yönetici durum güncellemesi (§5.4); durum makinesi geçersiz geçişleri (çift stok iadesi vb.) reddeder.</summary>
     public async Task<BaseResponseDto<OrderDto>> UpdateOrderStatusAsync(int orderId, UpdateOrderStatusDto updateOrderStatusDto)
     {
         if (!OrderStatuses.TryNormalize(updateOrderStatusDto.Status, out var next))
@@ -251,18 +319,29 @@ public class OrderService : IOrderService
         if (order == null)
             return OrderNotFound<OrderDto>();
 
+        var current = CanonicalStatus(order);
+        if (!OrderStatuses.CanTransition(current, next))
+        {
+            return BaseResponseDto<OrderDto>.Fail(
+                $"'{current}' durumundaki sipariş '{next}' durumuna geçirilemez.",
+                ErrorCodes.InvalidStatusTransition);
+        }
+
         if (!string.IsNullOrWhiteSpace(updateOrderStatusDto.Notes))
             order.Notes = updateOrderStatusDto.Notes.Trim();
         if (next == OrderStatuses.ReturnRequested)
             order.ReturnRequestedAt ??= DateTime.UtcNow;
 
-        await ChangeStatusAsync(order, next);
+        var stockRestored = await ChangeStatusAsync(order, next);
         await _context.SaveChangesAsync();
+
+        if (stockRestored)
+            await _catalogCache.InvalidateCatalogListsAsync();
 
         return BaseResponseDto<OrderDto>.SuccessResult("Sipariş durumu güncellendi", ToDto(order));
     }
 
-    /// <summary>Müşteri iptali (§5.3): yalnızca Pending/Processing; stok iade edilir.</summary>
+    /// <summary>Müşteri iptali (§5.3): yalnızca Pending/Processing; stok ve ödeme iade edilir.</summary>
     public async Task<BaseResponseDto<string>> CancelOrderAsync(int orderId, int userId, string? reason)
     {
         var order = await FindOwnedOrderAsync(orderId, userId);
@@ -273,8 +352,11 @@ public class OrderService : IOrderService
             return BaseResponseDto<string>.Fail("Bu sipariş iptal edilemez.", ErrorCodes.CancelNotAllowed);
 
         order.CancelReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
-        await ChangeStatusAsync(order, OrderStatuses.Cancelled);
+        var stockRestored = await ChangeStatusAsync(order, OrderStatuses.Cancelled);
         await _context.SaveChangesAsync();
+
+        if (stockRestored)
+            await _catalogCache.InvalidateCatalogListsAsync();
 
         return BaseResponseDto<string>.SuccessResult("Sipariş iptal edildi", "Sipariş iptal edildi");
     }
@@ -325,6 +407,55 @@ public class OrderService : IOrderService
         return BaseResponseDto<OrderDto>.SuccessResult("Sipariş durumu güncellendi", ToDto(order));
     }
 
+    public async Task<BaseResponseDto<OrderInvoiceDto>> GetOrderInvoiceAsync(int orderId, int userId, bool isAdmin)
+    {
+        var order = await _orderRepository.GetOrderByIdAsync(orderId);
+        if (order == null || (!isAdmin && order.UserId != userId))
+            return OrderNotFound<OrderInvoiceDto>();
+
+        var dto = ToDto(order);
+        var vatRate = Math.Max(0m, _checkoutOptions.VatRatePercent);
+        var lines = dto.Items.Select(item =>
+        {
+            var gross = Math.Round(item.TotalPrice, 2, MidpointRounding.AwayFromZero);
+            var tax = CalculateIncludedTax(gross, vatRate);
+            return new OrderInvoiceLineDto
+            {
+                ProductId = item.ProductId,
+                ProductName = item.ProductName,
+                Quantity = item.Quantity,
+                UnitPrice = item.UnitPrice,
+                GrossTotal = gross,
+                TaxTotal = tax,
+                NetTotal = Math.Round(gross - tax, 2, MidpointRounding.AwayFromZero),
+            };
+        }).ToList();
+
+        var totalTax = dto.TaxAmount > 0 ? dto.TaxAmount : CalculateIncludedTax(dto.TotalAmount, vatRate);
+        var invoice = new OrderInvoiceDto
+        {
+            InvoiceNumber = $"INV-{order.CreatedAt:yyyyMMdd}-{order.Id:D6}",
+            OrderNumber = dto.OrderNumber,
+            OrderId = dto.Id,
+            IssuedAt = order.CreatedAt,
+            BuyerName = dto.UserName,
+            BuyerEmail = dto.UserEmail,
+            BillingAddress = dto.BillingAddress ?? dto.ShippingAddress,
+            ShippingAddress = dto.ShippingAddress,
+            Lines = lines,
+            SubtotalAmount = dto.SubtotalAmount,
+            DiscountAmount = dto.DiscountAmount,
+            ShippingFee = dto.ShippingFee,
+            TaxRatePercent = vatRate,
+            TaxAmount = totalTax,
+            NetAmount = Math.Round(dto.TotalAmount - totalTax, 2, MidpointRounding.AwayFromZero),
+            GrandTotal = dto.TotalAmount,
+            Currency = "TRY",
+        };
+
+        return BaseResponseDto<OrderInvoiceDto>.SuccessResult("Fatura oluşturuldu", invoice);
+    }
+
     public async Task<BaseResponseDto<List<OrderDto>>> GetAllOrdersAsync(int pageNumber, int pageSize)
     {
         var paging = Paging.Normalize(pageNumber, pageSize <= 0 ? DefaultAdminPageSize : pageSize);
@@ -333,14 +464,15 @@ public class OrderService : IOrderService
     }
 
     /// <summary>
-    /// Durum geçişi: stok iadesi, kargo/teslim alanları, kullanıcı bildirimi ve entegrasyon olayı. Kaydetmeyi çağıran yapar.
+    /// Durum geçişi: stok/ödeme iadesi, kargo/teslim alanları, kullanıcı bildirimi ve entegrasyon olayı.
     /// </summary>
-    private async Task ChangeStatusAsync(Order order, string next)
+    private async Task<bool> ChangeStatusAsync(Order order, string next)
     {
         var previous = CanonicalStatus(order);
         if (previous == next)
-            return;
+            return false;
 
+        var stockRestored = false;
         if (OrderStatuses.RestoresStock(previous, next))
         {
             foreach (var line in order.OrderItems)
@@ -348,11 +480,25 @@ public class OrderService : IOrderService
                 line.Product.UnitInStock += line.Quantity;
                 line.Product.UpdatedAt = DateTime.UtcNow;
             }
+            stockRestored = true;
         }
 
         var now = DateTime.UtcNow;
         order.Status = next;
+        order.Version += 1;
         order.UpdatedAt = now;
+
+        if (next is OrderStatuses.Cancelled or OrderStatuses.Returned
+            && !string.Equals(order.PaymentStatus, "Refunded", StringComparison.OrdinalIgnoreCase))
+        {
+            var refund = await _paymentSimulator.RefundAsync(order.PaymentTransactionId, order.TotalAmount);
+            if (refund.Succeeded)
+                order.PaymentStatus = "Refunded";
+        }
+        else if (next == OrderStatuses.Delivered && string.Equals(order.PaymentStatus, "Authorized", StringComparison.OrdinalIgnoreCase))
+        {
+            order.PaymentStatus = "Captured";
+        }
 
         if (next == OrderStatuses.Shipped)
         {
@@ -368,8 +514,11 @@ public class OrderService : IOrderService
             order.DeliveredAt = now;
         }
 
-        if (OrderNotifications.StatusChanged(order) is { } notification)
+        if (await ShouldSendOrderNotificationsAsync(order.UserId)
+            && OrderNotifications.StatusChanged(order) is { } notification)
+        {
             _context.Notifications.Add(notification);
+        }
 
         await _integrationEvents.PublishAsync(new OrderStatusChangedIntegrationEvent(
             order.Id,
@@ -378,6 +527,19 @@ public class OrderService : IOrderService
             previous,
             next,
             DateTimeOffset.UtcNow));
+
+        MetricsController.IncrementOrders(next);
+        return stockRestored;
+    }
+
+    private async Task<bool> ShouldSendOrderNotificationsAsync(int userId)
+    {
+        var setting = await _context.UserSettings
+            .AsNoTracking()
+            .Where(s => s.UserId == userId && s.IsActive)
+            .Select(s => (bool?)s.OrderUpdates)
+            .FirstOrDefaultAsync();
+        return setting ?? true;
     }
 
     /// <summary>Başkasının siparişi "bulunamadı" sayılır (404).</summary>
@@ -389,6 +551,15 @@ public class OrderService : IOrderService
 
     private static string CanonicalStatus(Order order) =>
         OrderStatuses.TryNormalize(order.Status, out var canonical) ? canonical : order.Status;
+
+    private static decimal CalculateIncludedTax(decimal grossAmount, decimal vatRatePercent)
+    {
+        if (grossAmount <= 0 || vatRatePercent <= 0)
+            return 0m;
+
+        var net = grossAmount / (1m + vatRatePercent / 100m);
+        return Math.Round(grossAmount - net, 2, MidpointRounding.AwayFromZero);
+    }
 
     private BaseResponseDto<OrderDto> IdempotentReplay(Order order)
     {
@@ -411,16 +582,29 @@ public class OrderService : IOrderService
             {
                 Id = item.Id,
                 ProductId = item.ProductId,
-                ProductName = item.Product?.ProductName ?? string.Empty,
-                ProductImageUrl = item.Product?.ImageUrl,
+                ProductName = !string.IsNullOrEmpty(item.ProductNameSnapshot)
+                    ? item.ProductNameSnapshot
+                    : item.Product?.ProductName ?? string.Empty,
+                ProductImageUrl = item.ProductImageUrlSnapshot ?? item.Product?.ImageUrl,
                 Quantity = item.Quantity,
                 UnitPrice = item.UnitPrice,
                 TotalPrice = item.TotalPrice,
             })
             .ToList();
 
-        var subtotal = Math.Round(items.Sum(i => i.TotalPrice), 2);
+        var computedSubtotal = Math.Round(items.Sum(i => i.TotalPrice), 2, MidpointRounding.AwayFromZero);
+        var subtotal = order.SubtotalAmount > 0 ? order.SubtotalAmount : computedSubtotal;
+        var shippingFee = order.SubtotalAmount > 0
+            ? order.ShippingFee
+            : Math.Round(Math.Max(0, order.TotalAmount - subtotal + order.DiscountAmount), 2, MidpointRounding.AwayFromZero);
         var status = CanonicalStatus(order);
+
+        var shippingAddress = TryDeserialize<AddressDto>(order.ShippingAddressSnapshotJson)
+            ?? (order.ShippingAddress is { } shipping ? AddressService.ToDto(shipping) : null);
+        var billingAddress = TryDeserialize<AddressDto>(order.BillingAddressSnapshotJson)
+            ?? (order.BillingAddress is { } billing ? AddressService.ToDto(billing) : null);
+        var paymentMethod = TryDeserialize<PaymentMethodDto>(order.PaymentMethodSnapshotJson)
+            ?? (order.PaymentMethod is { } payment ? PaymentMethodService.ToDto(payment) : null);
 
         return new OrderDto
         {
@@ -431,13 +615,18 @@ public class OrderService : IOrderService
             UserEmail = order.User?.Email ?? string.Empty,
             Items = items,
             SubtotalAmount = subtotal,
-            ShippingFee = Math.Round(Math.Max(0, order.TotalAmount - subtotal), 2),
+            ShippingFee = shippingFee,
+            DiscountAmount = order.DiscountAmount,
+            TaxAmount = order.TaxAmount > 0 ? order.TaxAmount : CalculateIncludedTax(order.TotalAmount, _checkoutOptions.VatRatePercent),
+            CouponCode = order.CouponCode,
+            PaymentStatus = order.PaymentStatus,
+            PaymentTransactionId = order.PaymentTransactionId,
             TotalAmount = order.TotalAmount,
             Status = status,
             Notes = order.Notes,
-            ShippingAddress = order.ShippingAddress is { } shipping ? AddressService.ToDto(shipping) : null,
-            BillingAddress = order.BillingAddress is { } billing ? AddressService.ToDto(billing) : null,
-            PaymentMethod = order.PaymentMethod is { } payment ? PaymentMethodService.ToDto(payment) : null,
+            ShippingAddress = shippingAddress,
+            BillingAddress = billingAddress,
+            PaymentMethod = paymentMethod,
             TrackingNumber = order.TrackingNumber,
             Carrier = order.Carrier,
             ShippedAt = order.ShippedAt,
@@ -452,6 +641,20 @@ public class OrderService : IOrderService
             CreatedAt = order.CreatedAt,
             UpdatedAt = order.UpdatedAt,
         };
+    }
+
+    private static T? TryDeserialize<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, ApiJson.Options);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary><c>ORD-yyyyMMdd-XXXXXXXX</c> (8 büyük harf hex).</summary>

@@ -12,6 +12,7 @@ namespace EcommerceBackend.Application.DTOs
         public string? Title { get; set; }
         public bool IsVerified { get; set; }
         public bool IsHelpful { get; set; }
+        public int HelpfulCount { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
 

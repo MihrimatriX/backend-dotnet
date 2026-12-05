@@ -62,15 +62,36 @@ public static class JwtAuthenticationSetup
         }
 
         var db = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+        var authOptions = context.HttpContext.RequestServices
+            .GetRequiredService<Microsoft.Extensions.Options.IOptions<AuthOptions>>().Value;
+        var ct = context.HttpContext.RequestAborted;
+
         var state = await db.Users
             .AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.IsActive, u.TokensRevokedAt, u.RevokeExceptJti })
-            .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
+            .Select(u => new { u.Email, u.Role, u.IsActive, u.TokensRevokedAt, u.RevokeExceptJti })
+            .FirstOrDefaultAsync(ct);
 
         if (state is null || !state.IsActive)
         {
             context.Fail("User is missing or inactive.");
+            return;
+        }
+
+        // Rol değişikliği (ör. Admin → User) eski token'larda hemen geçerli olsun.
+        var tokenRole = principal.FindFirst(AuthClaimTypes.Role)?.Value;
+        var effectiveRole = authOptions.ResolveRole(state.Email.Trim().ToLowerInvariant(), state.Role);
+        if (!string.Equals(tokenRole, effectiveRole, StringComparison.Ordinal))
+        {
+            context.Fail("User role has changed.");
+            return;
+        }
+
+        var tokenId = principal.GetTokenId();
+        if (!string.IsNullOrEmpty(tokenId)
+            && await db.RevokedTokens.AsNoTracking().AnyAsync(rt => rt.TokenId == tokenId, ct))
+        {
+            context.Fail("Token has been logged out.");
             return;
         }
 
@@ -79,7 +100,6 @@ public static class JwtAuthenticationSetup
 
         var revokedAtSeconds = new DateTimeOffset(UtcDateTimeConverter.ToUtc(revokedAt)).ToUnixTimeSeconds();
         var issuedAtSeconds = principal.GetIssuedAtUnixSeconds() ?? 0;
-        var tokenId = principal.GetTokenId();
         var isExemptToken = tokenId is not null && string.Equals(tokenId, state.RevokeExceptJti, StringComparison.Ordinal);
 
         if (issuedAtSeconds <= revokedAtSeconds && !isExemptToken)

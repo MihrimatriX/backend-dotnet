@@ -29,6 +29,10 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
         public async Task<ActionResult<BaseResponseDto<string>>> UpdateEmail([FromBody] UpdateEmailDto updateEmailDto) =>
             Respond(await _securityService.UpdateEmailAsync(CurrentUserId, updateEmailDto));
 
+        [HttpPost("2fa/setup")]
+        public async Task<ActionResult<BaseResponseDto<TwoFactorSetupDto>>> SetupTwoFactor([FromBody] EnableTwoFactorDto dto) =>
+            Respond(await _securityService.SetupTwoFactorAsync(CurrentUserId, dto));
+
         [HttpPost("enable-2fa")]
         public async Task<ActionResult<BaseResponseDto<string>>> EnableTwoFactor([FromBody] EnableTwoFactorDto enableTwoFactorDto) =>
             Respond(await _securityService.EnableTwoFactorAsync(CurrentUserId, enableTwoFactorDto));

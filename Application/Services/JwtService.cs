@@ -21,11 +21,14 @@ namespace EcommerceBackend.Application.Services
         /// <summary>
         /// HS256 token: <c>sub, email, role, jti, iat, exp, iss, aud</c> (§2, Spring ile aynı claim seti).
         /// </summary>
-        public string GenerateToken(string email, long userId, string role)
+        public string GenerateToken(string email, long userId, string role, int? expirationMinutes = null)
         {
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.Key));
             var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
             var now = DateTime.UtcNow;
+            var lifetimeMinutes = expirationMinutes is > 0
+                ? Math.Clamp(expirationMinutes.Value, 5, 1440)
+                : _options.ExpirationInMinutes;
 
             var claims = new[]
             {
@@ -43,7 +46,7 @@ namespace EcommerceBackend.Application.Services
                 issuer: _options.Issuer,
                 audience: _options.Audience,
                 claims: claims,
-                expires: now.AddMinutes(_options.ExpirationInMinutes),
+                expires: now.AddMinutes(lifetimeMinutes),
                 signingCredentials: credentials);
 
             return new JwtSecurityTokenHandler().WriteToken(token);

@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using EcommerceBackend.Infrastructure.Logging;
+using EcommerceBackend.Infrastructure.Web.Controllers;
 
 namespace EcommerceBackend.Infrastructure.Middleware;
 
 /// <summary>
-/// HTTP isteklerini süre, durum kodu ve korelasyon ile yapılandırılmış loglar.
+/// HTTP isteklerini süre, durum kodu, metrik ve korelasyon ile yapılandırılmış loglar.
+/// Yanıt gövdesini bellekte tamponlamaz ve istemci IP'si için <c>ForwardedHeadersMiddleware</c> sonucunu kullanır.
 /// </summary>
 public sealed class RequestLoggingMiddleware
 {
@@ -21,29 +23,30 @@ public sealed class RequestLoggingMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         var path = context.Request.Path.Value ?? string.Empty;
-        if (ShouldSkipResponseBuffering(path))
-        {
-            await InvokeWithoutBodyCapture(context);
-            return;
-        }
-
         var correlationId = context.Items[CorrelationIdConstants.HttpContextItemKey] as string ?? "-";
         var request = context.Request;
         var stopwatch = Stopwatch.StartNew();
 
-        var originalBody = context.Response.Body;
-        await using var responseBody = new MemoryStream();
-        context.Response.Body = responseBody;
-
+        MetricsController.IncrementActiveConnections();
         try
         {
             await _next(context);
         }
         finally
         {
+            MetricsController.DecrementActiveConnections();
             stopwatch.Stop();
+
             var elapsed = stopwatch.ElapsedMilliseconds;
             var status = context.Response.StatusCode;
+            var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+            if (!IsOperationalPath(path))
+            {
+                var routePattern = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? path;
+                MetricsController.IncrementHttpRequests(request.Method, routePattern, status.ToString());
+                MetricsController.RecordHttpRequestDuration(request.Method, routePattern, stopwatch.Elapsed.TotalSeconds);
+            }
 
             using (_logger.BeginScope(new Dictionary<string, object?>
             {
@@ -52,10 +55,19 @@ public sealed class RequestLoggingMiddleware
                 ["Path"] = path,
                 ["StatusCode"] = status,
                 ["ElapsedMs"] = elapsed,
-                ["ClientIp"] = GetClientIpAddress(context),
+                ["ClientIp"] = clientIp,
             }))
             {
-                if (elapsed >= SlowRequestThresholdMs)
+                if (IsOperationalPath(path))
+                {
+                    _logger.LogDebug(
+                        "HTTP {StatusCode} {Method} {Path} ({ElapsedMs} ms)",
+                        status,
+                        request.Method,
+                        path,
+                        elapsed);
+                }
+                else if (elapsed >= SlowRequestThresholdMs)
                 {
                     _logger.LogWarning(
                         "Yavaş istek: {Method} {Path} → {StatusCode} ({ElapsedMs} ms)",
@@ -92,65 +104,14 @@ public sealed class RequestLoggingMiddleware
                         elapsed);
                 }
             }
-
-            responseBody.Seek(0, SeekOrigin.Begin);
-            await responseBody.CopyToAsync(originalBody);
-            context.Response.Body = originalBody;
         }
     }
 
-    private async Task InvokeWithoutBodyCapture(HttpContext context)
-    {
-        var correlationId = context.Items[CorrelationIdConstants.HttpContextItemKey] as string ?? "-";
-        var request = context.Request;
-        var path = context.Request.Path.Value ?? string.Empty;
-        var stopwatch = Stopwatch.StartNew();
-
-        try
-        {
-            await _next(context);
-        }
-        finally
-        {
-            stopwatch.Stop();
-            var elapsed = stopwatch.ElapsedMilliseconds;
-            var status = context.Response.StatusCode;
-
-            using (_logger.BeginScope(new Dictionary<string, object?>
-            {
-                ["CorrelationId"] = correlationId,
-                ["Method"] = request.Method,
-                ["Path"] = path,
-                ["StatusCode"] = status,
-                ["ElapsedMs"] = elapsed,
-            }))
-            {
-                _logger.LogDebug(
-                    "HTTP {StatusCode} {Method} {Path} ({ElapsedMs} ms) [no-buffer]",
-                    status,
-                    request.Method,
-                    path,
-                    elapsed);
-            }
-        }
-    }
-
-    private static bool ShouldSkipResponseBuffering(string path) =>
+    private static bool IsOperationalPath(string path) =>
         path.StartsWith("/api/health", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/health", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/actuator", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/api/metrics", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/metrics", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/swagger", StringComparison.OrdinalIgnoreCase);
-
-    private static string GetClientIpAddress(HttpContext context)
-    {
-        var xForwardedFor = context.Request.Headers["X-Forwarded-For"].FirstOrDefault();
-        if (!string.IsNullOrEmpty(xForwardedFor))
-            return xForwardedFor.Split(',')[0].Trim();
-
-        var xRealIp = context.Request.Headers["X-Real-IP"].FirstOrDefault();
-        if (!string.IsNullOrEmpty(xRealIp))
-            return xRealIp;
-
-        return context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-    }
 }

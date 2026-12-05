@@ -11,5 +11,6 @@ namespace EcommerceBackend.Application.Services
         Task<BaseResponseDto<ReviewDto>> CreateReviewAsync(CreateReviewDto createReviewDto, int userId);
         Task<BaseResponseDto<ReviewDto>> UpdateReviewAsync(int id, UpdateReviewDto updateReviewDto, int userId, bool isAdmin);
         Task<BaseResponseDto<string>> DeleteReviewAsync(int id, int userId, bool isAdmin);
+        Task<BaseResponseDto<ReviewDto>> ToggleHelpfulAsync(int id, int userId);
     }
 }

@@ -21,4 +21,7 @@ public class CheckoutOptions
     /// Geliştirmede açık, üretimde kapalı.
     /// </summary>
     public bool DemoFulfillmentEnabled { get; set; } = false;
+
+    /// <summary>KDV oranı (yüzde, fiyatlara dahil KDV kırılımı için; varsayılan %20).</summary>
+    public decimal VatRatePercent { get; set; } = 20m;
 }

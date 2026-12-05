@@ -1,3 +1,4 @@
+using EcommerceBackend.Application.Abstractions.Caching;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Domain.Entities;
@@ -9,10 +10,12 @@ namespace EcommerceBackend.Application.Services
     public class CategoryService : ICategoryService
     {
         private readonly ApplicationDbContext _context;
+        private readonly ICatalogReadCache _catalogCache;
 
-        public CategoryService(ApplicationDbContext context)
+        public CategoryService(ApplicationDbContext context, ICatalogReadCache catalogCache)
         {
             _context = context;
+            _catalogCache = catalogCache;
         }
 
         public async Task<BaseResponseDto<List<CategoryDto>>> GetAllCategoriesAsync()
@@ -80,6 +83,7 @@ namespace EcommerceBackend.Application.Services
             category.UpdatedAt = DateTime.UtcNow;
 
             await _context.SaveChangesAsync();
+            await _catalogCache.InvalidateCatalogListsAsync();
 
             return BaseResponseDto<CategoryDto>.SuccessResult("Category updated successfully", ToDto(category));
         }
@@ -93,6 +97,7 @@ namespace EcommerceBackend.Application.Services
             category.IsActive = false;
             category.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync();
+            await _catalogCache.InvalidateCatalogListsAsync();
 
             return BaseResponseDto<string>.SuccessResult("Category deleted successfully", "Category deleted successfully");
         }

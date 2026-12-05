@@ -33,7 +33,7 @@ public sealed class HealthAndInfraTests
     }
 
     [Fact]
-    public async Task Api_health_reports_postgres_redis_and_rabbit()
+    public async Task Api_health_reports_database_redis_and_rabbitmq()
     {
         var response = await _client.GetAsync("/api/health");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -46,26 +46,51 @@ public sealed class HealthAndInfraTests
 
         var entries = root.GetProperty("entries");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        switch (entries.ValueKind)
+        foreach (var item in entries.EnumerateArray())
         {
-            case JsonValueKind.Object:
-                foreach (var prop in entries.EnumerateObject())
-                    names.Add(prop.Name);
-                break;
-            case JsonValueKind.Array:
-                foreach (var item in entries.EnumerateArray())
-                {
-                    if (item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String)
-                        names.Add(n.GetString()!);
-                }
-                break;
-            default:
-                Assert.Fail($"Unexpected health entries JSON: {entries.ValueKind}");
-                break;
+            if (item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String)
+                names.Add(n.GetString()!);
         }
 
         Assert.Contains("self", names);
+        Assert.Contains("database", names);
         Assert.Contains("redis", names);
-        // rabbitmq health girdisi yalnızca RabbitMq:Transport=RabbitMq iken eklenir; test hostu InMemory kullanır.
+        Assert.Contains("rabbitmq", names);
+    }
+
+    [Fact]
+    public async Task Readiness_probe_checks_dependencies_and_returns_ready()
+    {
+        var response = await _client.GetAsync("/api/health/ready");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("Ready", doc.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Custom_metrics_returns_live_database_product_counts_and_http_totals()
+    {
+        await _client.GetAsync("/api/category");
+        var response = await _client.GetAsync("/api/metrics/custom");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.True(doc.RootElement.GetProperty("products").GetProperty("inStock").GetInt32() > 0);
+        Assert.True(doc.RootElement.GetProperty("httpRequests").GetProperty("total").GetInt64() >= 1);
+    }
+
+    [Fact]
+    public async Task Test_endpoints_match_api_contract_backend_and_service_fields()
+    {
+        foreach (var path in new[] { "/api/test/hello", "/api/test/health", "/api/test/info" })
+        {
+            var res = await _client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+            Assert.Equal("dotnet", doc.RootElement.GetProperty("backend").GetString());
+            if (path == "/api/test/info")
+                Assert.Equal("ecommerce-backend-dotnet", doc.RootElement.GetProperty("service").GetString());
+        }
     }
 }

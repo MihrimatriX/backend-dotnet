@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using EcommerceBackend.Application.DTOs;
 
 namespace EcommerceBackend.Infrastructure.Web.Controllers
 {
@@ -9,20 +8,25 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
     public class HealthController : ControllerBase
     {
         private readonly HealthCheckService _healthCheckService;
+        private readonly IHostEnvironment _env;
         private readonly ILogger<HealthController> _logger;
 
-        public HealthController(HealthCheckService healthCheckService, ILogger<HealthController> logger)
+        public HealthController(
+            HealthCheckService healthCheckService,
+            IHostEnvironment env,
+            ILogger<HealthController> logger)
         {
             _healthCheckService = healthCheckService;
+            _env = env;
             _logger = logger;
         }
 
         [HttpGet]
-        public async Task<ActionResult<object>> GetHealth()
+        public async Task<ActionResult<object>> GetHealth(CancellationToken ct)
         {
             try
             {
-                var healthReport = await _healthCheckService.CheckHealthAsync();
+                var healthReport = await _healthCheckService.CheckHealthAsync(ct);
 
                 var response = new
                 {
@@ -35,7 +39,7 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
                         duration = entry.Value.Duration.TotalMilliseconds,
                         description = entry.Value.Description,
                         data = entry.Value.Data,
-                        exception = entry.Value.Exception?.Message
+                        exception = _env.IsProduction() ? null : entry.Value.Exception?.Message
                     }).ToArray(),
                     timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                 };
@@ -49,20 +53,30 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
                 return StatusCode(500, new
                 {
                     status = "Unhealthy",
-                    error = ex.Message,
+                    error = _env.IsProduction() ? "Health check failed." : ex.Message,
                     timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
                 });
             }
         }
 
+        /// <summary>
+        /// Hazırlık yoklaması: <c>ready</c> etiketli bağımlılıkları (veritabanı, RabbitMQ, Redis) kontrol eder.
+        /// Redis isteğe bağlı olduğundan Degraded hâlâ Ready kabul edilir; veritabanı/RabbitMQ erişilemezse 503 döner.
+        /// </summary>
         [HttpGet("ready")]
-        public ActionResult<object> GetReadiness()
+        public async Task<ActionResult<object>> GetReadiness(CancellationToken ct)
         {
-            return Ok(new
-            {
-                status = "Ready",
-                timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-            });
+            var report = await _healthCheckService.CheckHealthAsync(r => r.Tags.Contains("ready"), ct);
+            var isReady = report.Status != HealthStatus.Unhealthy;
+
+            return StatusCode(
+                isReady ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable,
+                new
+                {
+                    status = isReady ? "Ready" : "NotReady",
+                    healthStatus = report.Status.ToString(),
+                    timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                });
         }
 
         [HttpGet("live")]

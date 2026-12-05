@@ -4,7 +4,7 @@ namespace EcommerceBackend.Application.Services;
 
 /// <summary>
 /// Kart kuralları (§4.9): tam kart numarası ve CVV saklanmaz; yalnızca gerçek son 4 haneli maske
-/// (<c>**** **** **** 1111</c>) tutulur.
+/// (<c>**** **** **** 1111</c>) tutulur. Luhn sağlama toplamı doğrulanır.
 /// </summary>
 public static partial class PaymentMethodValidator
 {
@@ -23,11 +23,38 @@ public static partial class PaymentMethodValidator
         return utcNow.Date > lastDay.Date;
     }
 
-    /// <summary>Boşluk/tire temizlendikten sonra 12–19 rakamsa rakamları döner, değilse null.</summary>
+    /// <summary>Boşluk/tire temizlendikten sonra 12–19 rakamsa ve Luhn kontrolünden geçiyorsa rakamları döner, değilse null.</summary>
     public static string? NormalizeCardNumber(string? cardNumber)
     {
         var digits = (cardNumber ?? string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty);
-        return CardDigits().IsMatch(digits) ? digits : null;
+        return CardDigits().IsMatch(digits) && PassesLuhn(digits) ? digits : null;
+    }
+
+    public static bool PassesLuhn(string digits)
+    {
+        if (string.IsNullOrEmpty(digits))
+            return false;
+
+        var sum = 0;
+        var doubleNext = false;
+        for (var i = digits.Length - 1; i >= 0; i--)
+        {
+            var digit = digits[i] - '0';
+            if (digit is < 0 or > 9)
+                return false;
+
+            if (doubleNext)
+            {
+                digit *= 2;
+                if (digit > 9)
+                    digit -= 9;
+            }
+
+            sum += digit;
+            doubleNext = !doubleNext;
+        }
+
+        return sum % 10 == 0;
     }
 
     public static bool IsMasked(string? cardNumber) => cardNumber?.Contains('*') == true;

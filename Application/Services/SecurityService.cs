@@ -1,5 +1,6 @@
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
+using EcommerceBackend.Application.Security;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -9,12 +10,15 @@ namespace EcommerceBackend.Application.Services
     public class SecurityService : ISecurityService
     {
         private const int PasswordWorkFactor = 12;
+        private const string TotpIssuer = "PazarKapisi";
 
         private readonly ApplicationDbContext _context;
+        private readonly ITotpService _totpService;
 
-        public SecurityService(ApplicationDbContext context)
+        public SecurityService(ApplicationDbContext context, ITotpService totpService)
         {
             _context = context;
+            _totpService = totpService;
         }
 
         /// <summary><c>lastLoginAt/lastLoginIp</c> son başarılı girişten; <c>recentLogins</c> en yeni 5 kayıt.</summary>
@@ -42,8 +46,8 @@ namespace EcommerceBackend.Application.Services
                 UserId = user.Id,
                 Email = user.Email,
                 IsEmailVerified = user.IsEmailVerified,
-                LastPasswordChange = user.UpdatedAt,
-                TwoFactorEnabled = false,
+                LastPasswordChange = user.LastPasswordChangedAt ?? user.CreatedAt,
+                TwoFactorEnabled = user.TwoFactorEnabled,
                 LastLoginAt = lastLogin?.LoginAt,
                 LastLoginIp = lastLogin?.IpAddress,
                 RecentLogins = recentLogins.Select(ToDto).ToList()
@@ -52,7 +56,7 @@ namespace EcommerceBackend.Application.Services
             return BaseResponseDto<SecurityDto>.SuccessResult("Security information retrieved successfully", securityInfo);
         }
 
-        /// <summary>Şifre değişince çağıran token hariç eski token'lar iptal edilir (§5.6).</summary>
+        /// <summary>Şifre değişince çağıran token hariç eski token'lar ve refresh token'lar iptal edilir (§5.6).</summary>
         public async Task<BaseResponseDto<string>> ChangePasswordAsync(int userId, string? currentTokenId, ChangePasswordDto changePasswordDto)
         {
             if (changePasswordDto.NewPassword != changePasswordDto.ConfirmPassword)
@@ -62,12 +66,15 @@ namespace EcommerceBackend.Application.Services
             if (user == null)
                 return UserNotFound<string>();
 
-            if (!BCrypt.Net.BCrypt.Verify(changePasswordDto.CurrentPassword, user.Password))
+            if (!AuthService.VerifyPassword(changePasswordDto.CurrentPassword, user.Password))
                 return BaseResponseDto<string>.Fail("Current password is incorrect", ErrorCodes.InvalidPassword);
 
+            var now = DateTime.UtcNow;
             user.Password = BCrypt.Net.BCrypt.HashPassword(changePasswordDto.NewPassword, PasswordWorkFactor);
+            user.LastPasswordChangedAt = now;
             RevokeTokens(user, currentTokenId);
-            user.UpdatedAt = DateTime.UtcNow;
+            await RevokeAllRefreshTokensAsync(userId, now);
+            user.UpdatedAt = now;
             await _context.SaveChangesAsync();
 
             return BaseResponseDto<string>.SuccessResult("Password changed successfully", "Password changed successfully");
@@ -80,7 +87,7 @@ namespace EcommerceBackend.Application.Services
             if (user == null)
                 return UserNotFound<string>();
 
-            if (!BCrypt.Net.BCrypt.Verify(updateEmailDto.CurrentPassword, user.Password))
+            if (!AuthService.VerifyPassword(updateEmailDto.CurrentPassword, user.Password))
                 return BaseResponseDto<string>.Fail("Current password is incorrect", ErrorCodes.InvalidPassword);
 
             var newEmail = AuthService.NormalizeEmail(updateEmailDto.NewEmail);
@@ -96,20 +103,90 @@ namespace EcommerceBackend.Application.Services
             return BaseResponseDto<string>.SuccessResult("Email updated successfully", "Email updated successfully");
         }
 
-        /// <summary>Taslak: yalnızca şifreyi doğrular, 2FA henüz uygulanmadı.</summary>
-        public async Task<BaseResponseDto<string>> EnableTwoFactorAsync(int userId, EnableTwoFactorDto enableTwoFactorDto)
+        /// <summary>Authenticator uygulaması için yeni TOTP gizli anahtarı üretir; doğrulama sonrası etkinleştirilir.</summary>
+        public async Task<BaseResponseDto<TwoFactorSetupDto>> SetupTwoFactorAsync(int userId, EnableTwoFactorDto dto)
         {
-            var check = await VerifyPasswordAsync<string>(userId, enableTwoFactorDto.Password);
-            return check ?? BaseResponseDto<string>.SuccessResult(
-                "Two-factor authentication enabled successfully", "Two-factor authentication enabled successfully");
+            var user = await FindActiveUserAsync(userId);
+            if (user == null)
+                return UserNotFound<TwoFactorSetupDto>();
+
+            if (!AuthService.VerifyPassword(dto.Password, user.Password))
+                return BaseResponseDto<TwoFactorSetupDto>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
+
+            var secret = _totpService.GenerateSecret();
+            user.TwoFactorSecret = secret;
+            user.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            var setup = new TwoFactorSetupDto
+            {
+                Secret = secret,
+                OtpAuthUri = _totpService.BuildOtpAuthUri(TotpIssuer, user.Email, secret),
+            };
+
+            return BaseResponseDto<TwoFactorSetupDto>.SuccessResult("Two-factor authentication setup initialized", setup);
         }
 
-        /// <summary>Taslak: yalnızca şifreyi doğrular, doğrulama kodu kontrol edilmez.</summary>
+        /// <summary>
+        /// TOTP 2FA etkinleştirir: kurulum anahtarı varsa doğrulama kodunu kontrol eder, yoksa yeni gizli anahtar üretip etkinleştirir.
+        /// </summary>
+        public async Task<BaseResponseDto<string>> EnableTwoFactorAsync(int userId, EnableTwoFactorDto enableTwoFactorDto)
+        {
+            var user = await FindActiveUserAsync(userId);
+            if (user == null)
+                return UserNotFound<string>();
+
+            if (!AuthService.VerifyPassword(enableTwoFactorDto.Password, user.Password))
+                return BaseResponseDto<string>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
+
+            if (!string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+            {
+                if (string.IsNullOrWhiteSpace(enableTwoFactorDto.VerificationCode)
+                    || !_totpService.VerifyCode(user.TwoFactorSecret, enableTwoFactorDto.VerificationCode))
+                {
+                    return BaseResponseDto<string>.Fail(
+                        "Invalid verification code.",
+                        ErrorCodes.InvalidTwoFactorCode);
+                }
+            }
+            else
+            {
+                user.TwoFactorSecret = _totpService.GenerateSecret();
+            }
+
+            user.TwoFactorEnabled = true;
+            user.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult(
+                "Two-factor authentication enabled successfully",
+                "Two-factor authentication enabled successfully");
+        }
+
+        /// <summary>Şifre ve geçerli TOTP kodu doğrulandıktan sonra 2FA'yı kapatır.</summary>
         public async Task<BaseResponseDto<string>> DisableTwoFactorAsync(int userId, DisableTwoFactorDto disableTwoFactorDto)
         {
-            var check = await VerifyPasswordAsync<string>(userId, disableTwoFactorDto.Password);
-            return check ?? BaseResponseDto<string>.SuccessResult(
-                "Two-factor authentication disabled successfully", "Two-factor authentication disabled successfully");
+            var user = await FindActiveUserAsync(userId);
+            if (user == null)
+                return UserNotFound<string>();
+
+            if (!AuthService.VerifyPassword(disableTwoFactorDto.Password, user.Password))
+                return BaseResponseDto<string>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
+
+            if (!user.TwoFactorEnabled || string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+                return BaseResponseDto<string>.Fail("Two-factor authentication is not enabled.", ErrorCodes.TwoFactorNotConfigured);
+
+            if (!_totpService.VerifyCode(user.TwoFactorSecret, disableTwoFactorDto.VerificationCode))
+                return BaseResponseDto<string>.Fail("Invalid verification code.", ErrorCodes.InvalidTwoFactorCode);
+
+            user.TwoFactorEnabled = false;
+            user.TwoFactorSecret = null;
+            user.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult(
+                "Two-factor authentication disabled successfully",
+                "Two-factor authentication disabled successfully");
         }
 
         public async Task<BaseResponseDto<List<LoginHistoryDto>>> GetLoginHistoryAsync(int userId, int pageNumber = 1, int pageSize = 10)
@@ -166,10 +243,24 @@ namespace EcommerceBackend.Application.Services
             if (user == null)
                 return UserNotFound<string>();
 
+            var now = DateTime.UtcNow;
             RevokeTokens(user, currentTokenId);
+            await RevokeAllRefreshTokensAsync(userId, now);
             await _context.SaveChangesAsync();
 
             return BaseResponseDto<string>.SuccessResult("All devices logged out successfully", "All devices logged out successfully");
+        }
+
+        private async Task RevokeAllRefreshTokensAsync(int userId, DateTime now)
+        {
+            var active = await _context.RefreshTokens
+                .Where(rt => rt.UserId == userId && rt.RevokedAtUtc == null)
+                .ToListAsync();
+            foreach (var rt in active)
+            {
+                rt.RevokedAtUtc = now;
+                rt.UpdatedAt = now;
+            }
         }
 
         /// <summary>
@@ -181,18 +272,6 @@ namespace EcommerceBackend.Application.Services
             var now = DateTime.UtcNow;
             user.TokensRevokedAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
             user.RevokeExceptJti = exceptTokenId;
-        }
-
-        /// <summary>Şifre doğruysa null, değilse hata zarfı.</summary>
-        private async Task<BaseResponseDto<T>?> VerifyPasswordAsync<T>(int userId, string password)
-        {
-            var user = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && u.IsActive);
-            if (user == null)
-                return UserNotFound<T>();
-
-            return BCrypt.Net.BCrypt.Verify(password, user.Password)
-                ? null
-                : BaseResponseDto<T>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
         }
 
         private Task<User?> FindActiveUserAsync(int userId) =>

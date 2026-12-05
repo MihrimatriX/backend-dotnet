@@ -113,4 +113,85 @@ namespace EcommerceBackend.Application.DTOs
         [StringLength(50, ErrorMessage = "Category cannot exceed 50 characters")]
         public string Category { get; set; } = "General";
     }
+
+    public class UpdateHelpArticleDto
+    {
+        [Required(ErrorMessage = "Title is required")]
+        [StringLength(200, ErrorMessage = "Title cannot exceed 200 characters")]
+        public string Title { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Content is required")]
+        public string Content { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Category is required")]
+        [StringLength(50, ErrorMessage = "Category cannot exceed 50 characters")]
+        public string Category { get; set; } = string.Empty;
+
+        public List<string>? Tags { get; set; }
+        public bool? IsPublished { get; set; }
+    }
+
+    public class CreateFaqDto
+    {
+        [Required(ErrorMessage = "Question is required")]
+        [StringLength(500, ErrorMessage = "Question cannot exceed 500 characters")]
+        public string Question { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Answer is required")]
+        public string Answer { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Category is required")]
+        [StringLength(50, ErrorMessage = "Category cannot exceed 50 characters")]
+        public string Category { get; set; } = string.Empty;
+
+        public bool IsPublished { get; set; } = true;
+    }
+
+    public class UpdateFaqDto
+    {
+        [Required(ErrorMessage = "Question is required")]
+        [StringLength(500, ErrorMessage = "Question cannot exceed 500 characters")]
+        public string Question { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Answer is required")]
+        public string Answer { get; set; } = string.Empty;
+
+        [Required(ErrorMessage = "Category is required")]
+        [StringLength(50, ErrorMessage = "Category cannot exceed 50 characters")]
+        public string Category { get; set; } = string.Empty;
+
+        public bool? IsPublished { get; set; }
+    }
+
+    public class AddSupportMessageDto
+    {
+        [Required(ErrorMessage = "Message is required")]
+        [StringLength(1000, MinimumLength = 1, ErrorMessage = "Message must be between 1 and 1000 characters")]
+        public string Message { get; set; } = string.Empty;
+    }
+
+    public class UpdateSupportTicketDto
+    {
+        [StringLength(20)]
+        public string? Status { get; set; }
+
+        [StringLength(20)]
+        public string? Priority { get; set; }
+
+        [StringLength(100)]
+        public string? AssignedTo { get; set; }
+    }
+
+    public class ContactMessageDto
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string? Phone { get; set; }
+        public string Subject { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+        public string Category { get; set; } = string.Empty;
+        public bool IsReviewed { get; set; }
+        public DateTime CreatedAt { get; set; }
+    }
 }

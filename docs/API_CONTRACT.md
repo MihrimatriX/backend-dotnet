@@ -432,3 +432,38 @@ node scripts/contract-smoke.mjs compare out-dotnet.json out-spring.json
 
 `run` her çağrının durum kodunu, `success`/`errorCode` değerlerini ve JSON şeklini kaydeder; `compare`
 iki backend arasındaki her farkı listeler ve fark yoksa 0 ile çıkar.
+
+---
+
+## 8. Genişletilmiş uçlar ve üretim sertleştirmeleri
+
+Aşağıdaki uçlar ve ek alanlar mevcut sözleşmeyle geriye dönük tam uyumludur (`backend-spring` ile eşleştirilmek üzere belgelenmiştir):
+
+- **Kimlik & Oturum (`/api/auth`):**
+  - `AuthResponse` artık rotasyonlu `refreshToken` içerir.
+  - `POST /api/auth/refresh` (`{ refreshToken }`) → rotasyon ve yeniden kullanım tespitli yeni token çifti.
+  - `POST /api/auth/logout` (isteğe bağlı `{ refreshToken? }`) → çağıran JWT'nin `jti` değerini `revoked_tokens` tablosuna ekleyerek tek cihaz oturumunu anında iptal eder.
+  - `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/request-email-verification`, `POST /api/auth/verify-email`.
+  - `POST /api/auth/login` 2FA etkin kullanıcılar için isteğe bağlı `twoFactorCode` kabul eder (`401 TWO_FACTOR_REQUIRED` / `INVALID_TWO_FACTOR_CODE`).
+- **TOTP 2FA (`/api/security`):**
+  - `POST /api/security/2fa/setup` (`{ password }`) → `{ secret, otpAuthUri }`.
+  - `POST /api/security/enable-2fa` ve `POST /api/security/disable-2fa` gerçek RFC 6238 TOTP doğrulaması yapar.
+- **Kullanıcı Profili & Admin Yönetimi (`/api/user`):**
+  - `GET /api/user/me`, `PUT /api/user/me`, `DELETE /api/user/me` (`{ password }`).
+  - Admin: `GET /api/user/admin`, `GET /api/user/admin/{id}`, `PUT /api/user/admin/{id}/status`, `PUT /api/user/admin/{id}/role`.
+- **Kuponlar (`/api/coupon`):**
+  - `POST /api/coupon/validate` (Kullanıcı); Admin CRUD: `GET/POST /api/coupon`, `GET/PUT/DELETE /api/coupon/{id}`.
+- **Siparişler (`/api/order`):**
+  - `CreateOrderDto` isteğe bağlı `billingAddressId` ve `couponCode` kabul eder; sipariş anındaki adres, maskeli ödeme yöntemi ve ürün adı/görseli snapshot olarak saklanır.
+  - `GET /api/order/{id}/invoice` → KDV kırılımlı fatura özeti.
+  - Durum geçişleri sonlu durum makinesiyle (`INVALID_STATUS_TRANSITION`) ve iyimser kilitle (`version`) korunur; iptal/iadede otomatik ödeme iadesi (`paymentStatus: "Refunded"`) tetiklenir.
+- **Ürün Varyantları ve Çoklu Görseller (`/api/product/{id}`):**
+  - `GET/POST /api/product/{id}/variants`, `PUT/DELETE /api/product/{id}/variants/{variantId}`.
+  - `GET/POST /api/product/{id}/images`, `DELETE /api/product/{id}/images/{imageId}`.
+- **Yorumlar (`/api/review`):**
+  - `POST /api/review/{id}/helpful` → faydalı oyunu açar/kapatır (`helpfulCount`, `isHelpful`).
+- **Yardım & Destek (`/api/helpsupport`):**
+  - Makale güncelleme/silme (`PUT/DELETE /articles/{id}`), SSS tam CRUD (`GET/POST/PUT/DELETE /faqs/{id}`), destek talebi detayı/mesajlaşma/durum güncelleme (`GET /tickets/{id}`, `POST /tickets/{id}/messages`, `PUT /tickets/{id}/status`) ve kalıcı iletişim formu arşivi (`GET /contact/admin`).
+- **Outbox Operasyonu (`/api/admin/outbox`):**
+  - `GET /api/admin/outbox/dead-letter`, `POST /api/admin/outbox/{id}/retry` (Admin).
+

@@ -89,8 +89,9 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Connection string 'DefaultConnection' is not configured.");
 
 var databaseProvider = builder.Configuration["Database:Provider"]?.Trim();
 if (string.IsNullOrEmpty(databaseProvider))
@@ -154,18 +155,40 @@ builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddScoped<ICartService, CartService>();
 builder.Services.AddScoped<ICampaignService, CampaignService>();
+builder.Services.AddScoped<IUserService, UserService>();
+builder.Services.AddScoped<ICouponService, CouponService>();
 
 // HTTP: CORS, hız limiti, JWT (§1.4, §2)
 builder.Services.AddApiCors(builder.Configuration);
 builder.Services.AddApiRateLimiting(builder.Configuration);
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
-// Repoda commit'li anahtarlar herkese açık: üretimde Jwt__Key ortam değişkeni zorunlu.
-if (builder.Environment.IsProduction()
-    && (System.Text.Encoding.UTF8.GetByteCount(jwtOptions.Key) < 32
-        || jwtOptions.Key.StartsWith("mySecretKey", StringComparison.Ordinal)))
+if (builder.Environment.IsProduction())
 {
-    throw new InvalidOperationException(
-        "Jwt:Key üretimde Jwt__Key ortam değişkeniyle verilmeli (en az 32 bayt, repodaki örnek anahtar olamaz).");
+    // Repoda commit'li anahtarlar herkese açık: üretimde Jwt__Key ortam değişkeni zorunlu.
+    if (System.Text.Encoding.UTF8.GetByteCount(jwtOptions.Key) < 32
+        || jwtOptions.Key.StartsWith("mySecretKey", StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException(
+            "Jwt:Key üretimde Jwt__Key ortam değişkeniyle verilmeli (en az 32 bayt, repodaki örnek anahtar olamaz).");
+    }
+
+    var prodAuthOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+    if (prodAuthOptions.AdminEmails.Any(e => AuthOptions.DemoAdminEmails.Contains(e?.Trim(), StringComparer.OrdinalIgnoreCase)))
+    {
+        throw new InvalidOperationException(
+            "Auth:AdminEmails üretimde demo yönetici e-postalarını (admin@example.com, manager@shop.demo) içeremez.");
+    }
+
+    var prodRabbit = builder.Configuration.GetSection(EcommerceBackend.Infrastructure.Options.RabbitMqOptions.SectionName)
+        .Get<EcommerceBackend.Infrastructure.Options.RabbitMqOptions>() ?? new();
+    if (string.Equals(prodRabbit.Transport.Trim(), "RabbitMq", StringComparison.OrdinalIgnoreCase)
+        && (string.IsNullOrWhiteSpace(prodRabbit.Host)
+            || string.IsNullOrWhiteSpace(prodRabbit.Username)
+            || string.IsNullOrWhiteSpace(prodRabbit.Password)))
+    {
+        throw new InvalidOperationException(
+            "RabbitMq:Host, RabbitMq:Username ve RabbitMq:Password üretimde zorunludur.");
+    }
 }
 builder.Services.AddApiJwtAuthentication(jwtOptions);
 
@@ -211,7 +234,9 @@ app.MapControllers();
 app.MapGet("/", () => "E-Commerce API is running!");
 app.MapGet("/health", () => "OK");
 app.MapGet("/actuator/health", () => Results.Json(new { status = "UP" }));
-app.MapMetrics("/actuator/prometheus");
+var prometheusEndpoint = app.MapMetrics("/actuator/prometheus");
+if (app.Environment.IsProduction())
+    prometheusEndpoint.RequireAuthorization(policy => policy.RequireRole(UserRoles.Admin));
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

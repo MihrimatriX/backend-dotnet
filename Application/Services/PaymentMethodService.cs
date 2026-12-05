@@ -47,7 +47,9 @@ namespace EcommerceBackend.Application.Services
             if (PaymentMethodValidator.IsExpired(dto.ExpiryMonth, dto.ExpiryYear, DateTime.UtcNow))
                 return CardExpired();
 
-            if (dto.IsDefault)
+            var isFirst = !await _context.PaymentMethods.AnyAsync(pm => pm.UserId == userId && pm.IsActive);
+            var makeDefault = dto.IsDefault || isFirst;
+            if (makeDefault)
                 await ClearDefaultAsync(userId, exceptId: null);
 
             var paymentMethod = new PaymentMethod
@@ -61,7 +63,7 @@ namespace EcommerceBackend.Application.Services
                 BankName = dto.BankName,
                 AccountNumber = PaymentMethodValidator.MaskAccountNumber(dto.AccountNumber),
                 AccountHolderName = dto.AccountHolderName,
-                IsDefault = dto.IsDefault,
+                IsDefault = makeDefault,
                 IsActive = true,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
@@ -121,9 +123,25 @@ namespace EcommerceBackend.Application.Services
             if (paymentMethod == null)
                 return PaymentMethodNotFound<string>();
 
+            var wasDefault = paymentMethod.IsDefault;
             paymentMethod.IsActive = false;
             paymentMethod.IsDefault = false;
             paymentMethod.UpdatedAt = DateTime.UtcNow;
+
+            if (wasDefault)
+            {
+                var successor = await _context.PaymentMethods
+                    .Where(pm => pm.UserId == userId && pm.IsActive && pm.Id != paymentMethodId)
+                    .OrderByDescending(pm => pm.CreatedAt)
+                    .ThenByDescending(pm => pm.Id)
+                    .FirstOrDefaultAsync();
+                if (successor != null)
+                {
+                    successor.IsDefault = true;
+                    successor.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+
             await _context.SaveChangesAsync();
 
             return BaseResponseDto<string>.SuccessResult("Payment method deleted successfully", "Payment method deleted successfully");

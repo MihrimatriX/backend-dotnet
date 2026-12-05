@@ -108,7 +108,7 @@ namespace EcommerceBackend.Application.Services
             };
             Apply(productDto, product);
             await _productRepository.CreateAsync(product);
-            await InvalidateCatalogListsAsync();
+            await _catalogCache.InvalidateCatalogListsAsync();
 
             var created = await _productRepository.GetByIdAsync(product.Id);
             return BaseResponseDto<ProductDto>.SuccessResult("Product created successfully", await ToDtoAsync(created!));
@@ -124,10 +124,17 @@ namespace EcommerceBackend.Application.Services
             if (referenceError != null)
                 return referenceError;
 
+            var previousEffectivePrice = ProductPricing.EffectiveUnitPrice(product.UnitPrice, product.Discount);
+            var previousStock = product.UnitInStock;
+
             Apply(productDto, product);
             product.UpdatedAt = DateTime.UtcNow;
+
+            var newEffectivePrice = ProductPricing.EffectiveUnitPrice(product.UnitPrice, product.Discount);
+            await DispatchFavoriteAlertsAsync(product, previousEffectivePrice, newEffectivePrice, previousStock);
+
             await _productRepository.SaveChangesAsync();
-            await InvalidateCatalogListsAsync();
+            await _catalogCache.InvalidateCatalogListsAsync();
 
             var updated = await _productRepository.GetByIdAsync(id);
             return BaseResponseDto<ProductDto>.SuccessResult("Product updated successfully", await ToDtoAsync(updated!));
@@ -142,9 +149,239 @@ namespace EcommerceBackend.Application.Services
             product.IsActive = false;
             product.UpdatedAt = DateTime.UtcNow;
             await _productRepository.SaveChangesAsync();
-            await InvalidateCatalogListsAsync();
+            await _catalogCache.InvalidateCatalogListsAsync();
 
             return BaseResponseDto<string>.SuccessResult("Product deleted successfully", "Product deleted successfully");
+        }
+
+        public async Task<BaseResponseDto<List<ProductVariantDto>>> GetVariantsAsync(int productId)
+        {
+            if (!await _context.Products.AnyAsync(p => p.Id == productId && p.IsActive))
+                return ProductNotFound<List<ProductVariantDto>>();
+
+            var variants = await _context.ProductVariants
+                .AsNoTracking()
+                .Where(v => v.ProductId == productId && v.IsActive)
+                .OrderBy(v => v.Id)
+                .ToListAsync();
+
+            return BaseResponseDto<List<ProductVariantDto>>.SuccessResult(
+                "Product variants retrieved successfully",
+                variants.Select(ToVariantDto).ToList());
+        }
+
+        public async Task<BaseResponseDto<ProductVariantDto>> CreateVariantAsync(int productId, CreateProductVariantDto dto)
+        {
+            if (!await _context.Products.AnyAsync(p => p.Id == productId && p.IsActive))
+                return ProductNotFound<ProductVariantDto>();
+
+            var sku = dto.Sku.Trim().ToUpperInvariant();
+            if (await _context.ProductVariants.AnyAsync(v => v.Sku == sku))
+                return BaseResponseDto<ProductVariantDto>.Fail("SKU already exists.", ErrorCodes.DuplicateSku, 409);
+
+            var now = DateTime.UtcNow;
+            var variant = new ProductVariant
+            {
+                ProductId = productId,
+                Sku = sku,
+                VariantName = dto.VariantName.Trim(),
+                Color = dto.Color?.Trim(),
+                Size = dto.Size?.Trim(),
+                PriceOverride = dto.PriceOverride,
+                StockQuantity = dto.StockQuantity,
+                ImageUrl = dto.ImageUrl?.Trim(),
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            _context.ProductVariants.Add(variant);
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<ProductVariantDto>.SuccessResult("Product variant created successfully", ToVariantDto(variant));
+        }
+
+        public async Task<BaseResponseDto<ProductVariantDto>> UpdateVariantAsync(int productId, int variantId, UpdateProductVariantDto dto)
+        {
+            var variant = await _context.ProductVariants
+                .FirstOrDefaultAsync(v => v.Id == variantId && v.ProductId == productId);
+            if (variant == null)
+                return BaseResponseDto<ProductVariantDto>.NotFound("Product variant not found", ErrorCodes.VariantNotFound);
+
+            var sku = dto.Sku.Trim().ToUpperInvariant();
+            if (await _context.ProductVariants.AnyAsync(v => v.Id != variantId && v.Sku == sku))
+                return BaseResponseDto<ProductVariantDto>.Fail("SKU already exists.", ErrorCodes.DuplicateSku, 409);
+
+            variant.Sku = sku;
+            variant.VariantName = dto.VariantName.Trim();
+            variant.Color = dto.Color?.Trim();
+            variant.Size = dto.Size?.Trim();
+            variant.PriceOverride = dto.PriceOverride;
+            variant.StockQuantity = dto.StockQuantity;
+            variant.ImageUrl = dto.ImageUrl?.Trim();
+            if (dto.IsActive is { } active)
+                variant.IsActive = active;
+            variant.UpdatedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync();
+            return BaseResponseDto<ProductVariantDto>.SuccessResult("Product variant updated successfully", ToVariantDto(variant));
+        }
+
+        public async Task<BaseResponseDto<string>> DeleteVariantAsync(int productId, int variantId)
+        {
+            var variant = await _context.ProductVariants
+                .FirstOrDefaultAsync(v => v.Id == variantId && v.ProductId == productId && v.IsActive);
+            if (variant == null)
+                return BaseResponseDto<string>.NotFound("Product variant not found", ErrorCodes.VariantNotFound);
+
+            variant.IsActive = false;
+            variant.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult("Product variant deleted successfully", "Product variant deleted successfully");
+        }
+
+        public async Task<BaseResponseDto<List<ProductImageDto>>> GetImagesAsync(int productId)
+        {
+            if (!await _context.Products.AnyAsync(p => p.Id == productId && p.IsActive))
+                return ProductNotFound<List<ProductImageDto>>();
+
+            var images = await _context.ProductImages
+                .AsNoTracking()
+                .Where(i => i.ProductId == productId && i.IsActive)
+                .OrderByDescending(i => i.IsPrimary)
+                .ThenBy(i => i.SortOrder)
+                .ThenBy(i => i.Id)
+                .ToListAsync();
+
+            return BaseResponseDto<List<ProductImageDto>>.SuccessResult(
+                "Product images retrieved successfully",
+                images.Select(ToImageDto).ToList());
+        }
+
+        public async Task<BaseResponseDto<ProductImageDto>> AddImageAsync(int productId, CreateProductImageDto dto)
+        {
+            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId && p.IsActive);
+            if (product == null)
+                return ProductNotFound<ProductImageDto>();
+
+            var now = DateTime.UtcNow;
+            if (dto.IsPrimary)
+            {
+                var existingPrimary = await _context.ProductImages
+                    .Where(i => i.ProductId == productId && i.IsPrimary && i.IsActive)
+                    .ToListAsync();
+                foreach (var img in existingPrimary)
+                {
+                    img.IsPrimary = false;
+                    img.UpdatedAt = now;
+                }
+                product.ImageUrl = dto.Url.Trim();
+                product.UpdatedAt = now;
+            }
+
+            var image = new ProductImage
+            {
+                ProductId = productId,
+                Url = dto.Url.Trim(),
+                AltText = dto.AltText?.Trim(),
+                SortOrder = dto.SortOrder,
+                IsPrimary = dto.IsPrimary,
+                IsActive = true,
+                CreatedAt = now,
+                UpdatedAt = now,
+            };
+
+            _context.ProductImages.Add(image);
+            await _context.SaveChangesAsync();
+            if (dto.IsPrimary)
+                await _catalogCache.InvalidateCatalogListsAsync();
+
+            return BaseResponseDto<ProductImageDto>.SuccessResult("Product image added successfully", ToImageDto(image));
+        }
+
+        public async Task<BaseResponseDto<string>> DeleteImageAsync(int productId, int imageId)
+        {
+            var image = await _context.ProductImages
+                .FirstOrDefaultAsync(i => i.Id == imageId && i.ProductId == productId && i.IsActive);
+            if (image == null)
+                return BaseResponseDto<string>.NotFound("Product image not found", ErrorCodes.ImageNotFound);
+
+            image.IsActive = false;
+            image.IsPrimary = false;
+            image.UpdatedAt = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<string>.SuccessResult("Product image deleted successfully", "Product image deleted successfully");
+        }
+
+        /// <summary>
+        /// Favoriye eklemiş ve ilgili bildirim tercihini açmış kullanıcılara fiyat düşüşü / stok yenilenme bildirimi ekler.
+        /// </summary>
+        private async Task DispatchFavoriteAlertsAsync(
+            Product product,
+            decimal previousEffectivePrice,
+            decimal newEffectivePrice,
+            int previousStock)
+        {
+            if (!product.IsActive)
+                return;
+
+            var priceDropped = newEffectivePrice < previousEffectivePrice;
+            var backInStock = previousStock <= 0 && product.UnitInStock > 0;
+            if (!priceDropped && !backInStock)
+                return;
+
+            var followerIds = await _context.Favorites
+                .AsNoTracking()
+                .Where(f => f.ProductId == product.Id && f.IsActive)
+                .Select(f => f.UserId)
+                .Distinct()
+                .ToListAsync();
+            if (followerIds.Count == 0)
+                return;
+
+            var settingsByUser = await _context.UserSettings
+                .AsNoTracking()
+                .Where(s => followerIds.Contains(s.UserId) && s.IsActive)
+                .ToDictionaryAsync(s => s.UserId);
+
+            var now = DateTime.UtcNow;
+            foreach (var uid in followerIds)
+            {
+                settingsByUser.TryGetValue(uid, out var pref);
+                if (priceDropped && (pref?.PriceAlerts ?? true))
+                {
+                    _context.Notifications.Add(new Notification
+                    {
+                        UserId = uid,
+                        Title = "Favori ürününüzde fiyat düştü",
+                        Message = $"{product.ProductName} ürününün fiyatı {previousEffectivePrice:F2} TRY → {newEffectivePrice:F2} TRY oldu.",
+                        Type = "PriceAlert",
+                        ActionUrl = $"/products/{product.Id}",
+                        IsRead = false,
+                        IsActive = true,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    });
+                }
+
+                if (backInStock && (pref?.StockNotifications ?? true))
+                {
+                    _context.Notifications.Add(new Notification
+                    {
+                        UserId = uid,
+                        Title = "Favori ürününüz tekrar stokta",
+                        Message = $"{product.ProductName} tekrar stoklara girdi ({product.UnitInStock} adet).",
+                        Type = "StockAlert",
+                        ActionUrl = $"/products/{product.Id}",
+                        IsRead = false,
+                        IsActive = true,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    });
+                }
+            }
         }
 
         private static BaseResponseDto<T> ProductNotFound<T>() =>
@@ -225,10 +462,31 @@ namespace EcommerceBackend.Application.Services
             UpdatedAt = product.UpdatedAt,
         };
 
-        private async Task InvalidateCatalogListsAsync()
+        private static ProductVariantDto ToVariantDto(ProductVariant v) => new()
         {
-            await _catalogCache.RemoveAsync(CatalogCacheKeys.FeaturedProducts);
-            await _catalogCache.RemoveAsync(CatalogCacheKeys.DiscountedProducts);
-        }
+            Id = v.Id,
+            ProductId = v.ProductId,
+            Sku = v.Sku,
+            VariantName = v.VariantName,
+            Color = v.Color,
+            Size = v.Size,
+            PriceOverride = v.PriceOverride,
+            StockQuantity = v.StockQuantity,
+            ImageUrl = v.ImageUrl,
+            IsActive = v.IsActive,
+            CreatedAt = v.CreatedAt,
+            UpdatedAt = v.UpdatedAt,
+        };
+
+        private static ProductImageDto ToImageDto(ProductImage i) => new()
+        {
+            Id = i.Id,
+            ProductId = i.ProductId,
+            Url = i.Url,
+            AltText = i.AltText,
+            SortOrder = i.SortOrder,
+            IsPrimary = i.IsPrimary,
+            CreatedAt = i.CreatedAt,
+        };
     }
 }

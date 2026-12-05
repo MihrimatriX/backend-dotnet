@@ -42,6 +42,16 @@ namespace EcommerceBackend.Application.DTOs
     {
         [Required(ErrorMessage = "Password is required")]
         public string Password { get; set; } = string.Empty;
+
+        /// <summary>Önceden <c>/api/security/2fa/setup</c> çağrıldıysa TOTP doğrulama kodu.</summary>
+        [StringLength(16)]
+        public string? VerificationCode { get; set; }
+    }
+
+    public class TwoFactorSetupDto
+    {
+        public string Secret { get; set; } = string.Empty;
+        public string OtpAuthUri { get; set; } = string.Empty;
     }
 
     public class DisableTwoFactorDto

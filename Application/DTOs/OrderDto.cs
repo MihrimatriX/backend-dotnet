@@ -13,7 +13,12 @@ namespace EcommerceBackend.Application.DTOs
         /// <summary>Ürün satırlarının toplamı (kargo hariç).</summary>
         public decimal SubtotalAmount { get; set; }
         public decimal ShippingFee { get; set; }
-        /// <summary>Ara toplam + kargo (ödenecek toplam).</summary>
+        public decimal DiscountAmount { get; set; }
+        public decimal TaxAmount { get; set; }
+        public string? CouponCode { get; set; }
+        public string? PaymentStatus { get; set; }
+        public string? PaymentTransactionId { get; set; }
+        /// <summary>Ara toplam - indirim + kargo (ödenecek toplam).</summary>
         public decimal TotalAmount { get; set; }
         public string Status { get; set; } = string.Empty;
         public string? Notes { get; set; }
@@ -53,12 +58,19 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Shipping address is required")]
         public int ShippingAddressId { get; set; }
 
+        /// <summary>Boş bırakılırsa teslimat adresi fatura adresi olarak kullanılır.</summary>
+        public int? BillingAddressId { get; set; }
+
         [Required(ErrorMessage = "Payment method is required")]
         public int PaymentMethodId { get; set; }
 
         [Required(ErrorMessage = "Order items are required")]
         public List<CreateOrderItemDto> Items { get; set; } = new List<CreateOrderItemDto>();
 
+        [StringLength(64)]
+        public string? CouponCode { get; set; }
+
+        [StringLength(1000)]
         public string? Notes { get; set; }
     }
 
@@ -77,6 +89,7 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Status is required")]
         public string Status { get; set; } = string.Empty;
 
+        [StringLength(1000)]
         public string? Notes { get; set; }
     }
 
@@ -92,5 +105,37 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Reason is required")]
         [StringLength(500, ErrorMessage = "Reason cannot exceed 500 characters")]
         public string Reason { get; set; } = string.Empty;
+    }
+
+    public class OrderInvoiceDto
+    {
+        public string InvoiceNumber { get; set; } = string.Empty;
+        public string OrderNumber { get; set; } = string.Empty;
+        public int OrderId { get; set; }
+        public DateTime IssuedAt { get; set; }
+        public string BuyerName { get; set; } = string.Empty;
+        public string BuyerEmail { get; set; } = string.Empty;
+        public AddressDto? BillingAddress { get; set; }
+        public AddressDto? ShippingAddress { get; set; }
+        public List<OrderInvoiceLineDto> Lines { get; set; } = new();
+        public decimal SubtotalAmount { get; set; }
+        public decimal DiscountAmount { get; set; }
+        public decimal ShippingFee { get; set; }
+        public decimal TaxRatePercent { get; set; }
+        public decimal NetAmount { get; set; }
+        public decimal TaxAmount { get; set; }
+        public decimal GrandTotal { get; set; }
+        public string Currency { get; set; } = "TRY";
+    }
+
+    public class OrderInvoiceLineDto
+    {
+        public int ProductId { get; set; }
+        public string ProductName { get; set; } = string.Empty;
+        public int Quantity { get; set; }
+        public decimal UnitPrice { get; set; }
+        public decimal NetTotal { get; set; }
+        public decimal TaxTotal { get; set; }
+        public decimal GrossTotal { get; set; }
     }
 }

@@ -52,6 +52,35 @@ namespace EcommerceBackend.Domain.Entities
 
         public DateTime? ReturnRequestedAt { get; set; }
 
+        /// <summary>İyimser eşzamanlılık sürümü (eşzamanlı durum güncellemelerinde 409 CONFLICT).</summary>
+        public int Version { get; set; } = 0;
+
+        public decimal SubtotalAmount { get; set; }
+
+        public decimal ShippingFee { get; set; }
+
+        public decimal DiscountAmount { get; set; }
+
+        public decimal TaxAmount { get; set; }
+
+        [StringLength(64)]
+        public string? CouponCode { get; set; }
+
+        [StringLength(128)]
+        public string? PaymentTransactionId { get; set; }
+
+        [StringLength(32)]
+        public string? PaymentStatus { get; set; }
+
+        /// <summary>Sipariş anındaki teslimat adresi anlık görüntüsü (JSON).</summary>
+        public string? ShippingAddressSnapshotJson { get; set; }
+
+        /// <summary>Sipariş anındaki fatura adresi anlık görüntüsü (JSON).</summary>
+        public string? BillingAddressSnapshotJson { get; set; }
+
+        /// <summary>Sipariş anındaki maskeli ödeme yöntemi anlık görüntüsü (JSON).</summary>
+        public string? PaymentMethodSnapshotJson { get; set; }
+
         // Navigation properties
         public virtual User User { get; set; } = null!;
         public virtual PaymentMethod? PaymentMethod { get; set; }

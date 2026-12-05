@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EcommerceBackend.Application.IntegrationEvents;
+using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -12,6 +13,7 @@ public sealed class OutboxProcessor(
     ILogger<OutboxProcessor> logger)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(2);
 
     /// <summary>Bu kadar başarısız denemeden sonra mesaj atlanır (dead-letter); <c>LastError</c> nedeni tutar.</summary>
     public const int MaxAttempts = 10;
@@ -25,28 +27,30 @@ public sealed class OutboxProcessor(
         { typeof(OrderStatusChangedIntegrationEvent).FullName!, typeof(OrderStatusChangedIntegrationEvent) },
     };
 
+    /// <summary>Üstel geri çekilme: 2s, 4s, 8s … en fazla 10 dakika.</summary>
+    public static TimeSpan ComputeBackoff(int attempts)
+    {
+        var clamped = Math.Clamp(attempts, 1, 10);
+        var seconds = Math.Min(600, Math.Pow(2, clamped));
+        return TimeSpan.FromSeconds(seconds);
+    }
+
     public async Task<int> ProcessBatchAsync(int batchSize, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
         var now = DateTime.UtcNow;
-
-        // ponytail: satır kilidi (FOR UPDATE SKIP LOCKED) yok; tek API instance'ı varsayılır. Ölçeklenirse
-        // birden çok instance aynı mesajı yayınlayabilir — o zaman kilit ekleyin (consumer'lar zaten idempotent olmalı).
-        var pending = await db.OutboxMessages
-            .Where(m => m.IsActive && m.ProcessedAtUtc == null && m.Attempts < MaxAttempts)
-            .OrderBy(m => m.OccurredAtUtc)
-            .ThenBy(m => m.Id)
-            .Take(batchSize)
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
+        var claimed = await ClaimPendingBatchAsync(db, batchSize, now, ct).ConfigureAwait(false);
+        if (claimed.Count == 0)
+            return 0;
 
         var processed = 0;
 
-        foreach (var msg in pending)
+        foreach (var msg in claimed)
         {
             ct.ThrowIfCancellationRequested();
+            var attemptTime = DateTime.UtcNow;
 
             try
             {
@@ -55,33 +59,143 @@ public sealed class OutboxProcessor(
                     // Tekrar denemek düzeltmez: hemen dead-letter (Attempts = MaxAttempts) yap.
                     msg.Attempts = MaxAttempts;
                     msg.LastError = $"Unknown outbox message type: '{msg.Type}'";
-                    msg.UpdatedAt = now;
+                    msg.LockedUntilUtc = null;
+                    msg.NextAttemptAtUtc = null;
+                    msg.UpdatedAt = attemptTime;
+                    await db.SaveChangesAsync(ct).ConfigureAwait(false);
                     logger.LogError("Outbox message {OutboxId} has unknown type {Type}; dead-lettered", msg.Id, msg.Type);
                     continue;
                 }
 
                 await publishEndpoint.Publish(integrationEvent, integrationEvent.GetType(), ct).ConfigureAwait(false);
 
-                msg.ProcessedAtUtc = now;
+                msg.ProcessedAtUtc = attemptTime;
                 msg.Attempts += 1;
                 msg.LastError = null;
-                msg.UpdatedAt = now;
+                msg.LockedUntilUtc = null;
+                msg.NextAttemptAtUtc = null;
+                msg.UpdatedAt = attemptTime;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
                 processed += 1;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 msg.Attempts += 1;
                 msg.LastError = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
-                msg.UpdatedAt = now;
+                msg.LockedUntilUtc = null;
+                msg.NextAttemptAtUtc = msg.Attempts >= MaxAttempts
+                    ? null
+                    : attemptTime.Add(ComputeBackoff(msg.Attempts));
+                msg.UpdatedAt = attemptTime;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
-                logger.LogError(ex, "Outbox publish failed for {OutboxId} type {Type}", msg.Id, msg.Type);
+                logger.LogError(
+                    ex,
+                    "Outbox publish failed for {OutboxId} type {Type} (attempt {Attempts}/{Max})",
+                    msg.Id,
+                    msg.Type,
+                    msg.Attempts,
+                    MaxAttempts);
             }
         }
 
-        if (pending.Count > 0)
+        return processed;
+    }
+
+    /// <summary>
+    /// İşlenmiş eski outbox kayıtlarını ve süresi dolmuş iptal token'larını temizler.
+    /// </summary>
+    public async Task<int> CleanupExpiredRecordsAsync(TimeSpan outboxRetention, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var now = DateTime.UtcNow;
+        var outboxCutoff = now - outboxRetention;
+
+        var oldOutbox = await db.OutboxMessages
+            .Where(m => m.ProcessedAtUtc != null && m.ProcessedAtUtc < outboxCutoff)
+            .Take(500)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var expiredRevoked = await db.RevokedTokens
+            .Where(rt => rt.ExpiresAtUtc < now)
+            .Take(500)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        if (oldOutbox.Count > 0)
+            db.OutboxMessages.RemoveRange(oldOutbox);
+        if (expiredRevoked.Count > 0)
+            db.RevokedTokens.RemoveRange(expiredRevoked);
+
+        var total = oldOutbox.Count + expiredRevoked.Count;
+        if (total > 0)
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
-        return processed;
+        return total;
+    }
+
+    /// <summary>
+    /// PostgreSQL'de <c>FOR UPDATE SKIP LOCKED</c> ile yatay ölçeklenebilir kiralama (lease); SQLite'da standart sorgu.
+    /// </summary>
+    private static async Task<List<OutboxMessage>> ClaimPendingBatchAsync(
+        ApplicationDbContext db,
+        int batchSize,
+        DateTime now,
+        CancellationToken ct)
+    {
+        var leaseUntil = now.Add(LeaseDuration);
+
+        if (db.Database.IsNpgsql())
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+            var batch = await db.OutboxMessages
+                .FromSqlInterpolated(
+                    $"""
+                     SELECT * FROM outbox_messages
+                     WHERE is_active = TRUE
+                       AND processed_at_utc IS NULL
+                       AND attempts < {MaxAttempts}
+                       AND (next_attempt_at_utc IS NULL OR next_attempt_at_utc <= {now})
+                       AND (locked_until_utc IS NULL OR locked_until_utc <= {now})
+                     ORDER BY occurred_at_utc, id
+                     LIMIT {batchSize}
+                     FOR UPDATE SKIP LOCKED
+                     """)
+                .ToListAsync(ct)
+                .ConfigureAwait(false);
+
+            foreach (var msg in batch)
+                msg.LockedUntilUtc = leaseUntil;
+
+            if (batch.Count > 0)
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+            return batch;
+        }
+
+        var sqliteBatch = await db.OutboxMessages
+            .Where(m => m.IsActive
+                && m.ProcessedAtUtc == null
+                && m.Attempts < MaxAttempts
+                && (m.NextAttemptAtUtc == null || m.NextAttemptAtUtc <= now)
+                && (m.LockedUntilUtc == null || m.LockedUntilUtc <= now))
+            .OrderBy(m => m.OccurredAtUtc)
+            .ThenBy(m => m.Id)
+            .Take(batchSize)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        foreach (var msg in sqliteBatch)
+            msg.LockedUntilUtc = leaseUntil;
+
+        if (sqliteBatch.Count > 0)
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        return sqliteBatch;
     }
 
     private static bool TryDeserialize(string typeKey, string payload, out object integrationEvent)
@@ -100,4 +214,3 @@ public sealed class OutboxProcessor(
         return true;
     }
 }
-

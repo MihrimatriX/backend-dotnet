@@ -1,12 +1,15 @@
+using System.Net.Sockets;
 using EcommerceBackend.Application.Abstractions.Caching;
+using EcommerceBackend.Application.Abstractions.Email;
 using EcommerceBackend.Application.Abstractions.Messaging;
 using EcommerceBackend.Application.Options;
+using EcommerceBackend.Application.Security;
 using EcommerceBackend.Infrastructure.Caching;
-using EcommerceBackend.Infrastructure.Messaging;
+using EcommerceBackend.Infrastructure.Data;
+using EcommerceBackend.Infrastructure.Email;
 using EcommerceBackend.Infrastructure.Messaging.Consumers;
 using EcommerceBackend.Infrastructure.Messaging.Outbox;
 using EcommerceBackend.Infrastructure.Options;
-using System.Net.Sockets;
 using MassTransit;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,13 +25,15 @@ public static class ServiceCollectionExtensions
         ?? "localhost:6379";
 
     /// <summary>
-    /// Redis dağıtık önbellek, katalog önbelleği ve MassTransit (RabbitMQ veya InMemory).
+    /// Redis dağıtık önbellek, katalog önbelleği, e-posta, TOTP ve MassTransit (RabbitMQ veya InMemory).
     /// </summary>
     public static IServiceCollection AddEcommerceInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<RedisInfrastructureOptions>(configuration.GetSection(RedisInfrastructureOptions.SectionName));
         services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));
         services.Configure<CatalogCacheOptions>(configuration.GetSection(CatalogCacheOptions.SectionName));
+        services.Configure<EmailOptions>(configuration.GetSection(EmailOptions.SectionName));
+        services.Configure<RefreshTokenOptions>(configuration.GetSection(RefreshTokenOptions.SectionName));
 
         var redisConnection = configuration.ResolveRedisConnectionString();
         var redisSection = configuration.GetSection(RedisInfrastructureOptions.SectionName)
@@ -41,6 +46,8 @@ public static class ServiceCollectionExtensions
         });
 
         services.AddSingleton<ICatalogReadCache, RedisCatalogReadCache>();
+        services.AddSingleton<ITotpService, TotpService>();
+        services.AddSingleton<IEmailSender, SmtpEmailSender>();
         services.AddScoped<IIntegrationEventPublisher, OutboxIntegrationEventPublisher>();
         services.AddScoped<OutboxProcessor>();
         services.AddHostedService<OutboxProcessorHostedService>();
@@ -85,6 +92,12 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration,
         string redisConnectionString)
     {
+        // Veritabanı (PostgreSQL / SQLite): erişilemezse Unhealthy ve readiness 503 döner.
+        healthChecks.AddCheck<DatabaseHealthCheck>(
+            "database",
+            failureStatus: HealthStatus.Unhealthy,
+            tags: new[] { "infra", "db", "ready" });
+
         // Redis yalnızca katalog önbelleği (§6: opsiyonel): erişilemezse Degraded, API çalışmaya devam eder.
         healthChecks.AddRedis(redisConnectionString, name: "redis", failureStatus: HealthStatus.Degraded, tags: new[] { "infra", "cache", "ready" });
 
@@ -113,5 +126,27 @@ public static class ServiceCollectionExtensions
             tags: new[] { "infra", "messaging", "ready" });
 
         return healthChecks;
+    }
+
+    private sealed class DatabaseHealthCheck(IServiceScopeFactory scopeFactory) : IHealthCheck
+    {
+        public async Task<HealthCheckResult> CheckHealthAsync(
+            HealthCheckContext context,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                await using var scope = scopeFactory.CreateAsyncScope();
+                var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var canConnect = await db.Database.CanConnectAsync(cancellationToken).ConfigureAwait(false);
+                return canConnect
+                    ? HealthCheckResult.Healthy("Database connection succeeded")
+                    : HealthCheckResult.Unhealthy("Database connection returned false");
+            }
+            catch (Exception ex)
+            {
+                return HealthCheckResult.Unhealthy("Database unreachable", ex);
+            }
+        }
     }
 }
