@@ -134,6 +134,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: admin_dev_change_me
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     depends_on:
       - prometheus

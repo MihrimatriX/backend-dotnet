@@ -1,7 +1,7 @@
 # Ortak API Sözleşmesi (backend-dotnet ⇄ backend-spring)
 
-Bu belge **backend-dotnet** ve **backend-spring** depolarında birebir aynıdır. İki backend ayrı
-projelerdir ama aynı HTTP sözleşmesini uygular; vitrin (ör. `temp-shop-net`) yalnızca
+§1–§7 **backend-dotnet** ve **backend-spring** için ortaktır; §8'deki uçlar şimdilik yalnızca
+**backend-dotnet**'tedir. İki backend ayrı projelerdir ama aynı HTTP sözleşmesini uygular; vitrin (ör. `temp-shop-net`) yalnızca
 `NEXT_PUBLIC_API_URL` değiştirilerek hangisine bağlanacağını seçer.
 
 - .NET varsayılan adresi: `http://localhost:5000`
@@ -101,7 +101,9 @@ Kaynak bulunamadı kodları: `PRODUCT_NOT_FOUND, CATEGORY_NOT_FOUND, SUBCATEGORY
 | `aud` | `EcommerceUsers` (yapılandırılabilir) |
 
 - Varsayılan geliştirme anahtarı ikisinde aynıdır (`mySecretKeyThatIsAtLeast256BitsLongForJWTTokenSecurity`); üretimde ortam değişkeniyle değiştirilmelidir (.NET `Jwt__Key`, Spring `JWT_SECRET`).
-- **Rol:** e-posta, yapılandırmadaki yönetici listesinde ise `Admin` (.NET `Auth:AdminEmails`, Spring `app.auth.admin-emails`; varsayılan `admin@example.com, manager@shop.demo`), değilse `User`. Kayıt ve giriş aynı kuralı kullanır.
+- **Rol:** e-posta yapılandırmadaki yönetici listesinde ise `Admin` (.NET `Auth:AdminEmails`, Spring `app.auth.admin-emails`; geliştirmede `admin@example.com, manager@shop.demo`), değilse `User`.
+  - .NET ayrıca e-postanın **doğrulanmış** olmasını şart koşar: listedeki adresle kaydolan kullanıcı `User` başlar, adresini doğrulayıp yeniden giriş yapınca `Admin` olur. Yönetici `PUT /api/user/admin/{id}/role` ile de atanabilir.
+  - Spring listeyi doğrulama aramadan uygular; orada listedeki adreslerin önceden kayıtlı olduğundan emin olun.
 - Token doğrulanırken kullanıcının hâlâ aktif olduğu ve token'ın `logout-all-devices` ile iptal edilmediği kontrol edilir (§5.6).
 - E-postalar **küçük harfe çevrilip kırpılarak** saklanır ve karşılaştırılır.
 
@@ -318,14 +320,14 @@ Sistem bildirimleri (Type `Order`, actionUrl `/orders/{id}`):
 
 | Metot | Yol | Açıklama |
 |---|---|---|
-| GET | `/info` | `Security`. `lastLoginAt/lastLoginIp` son başarılı girişten; `lastPasswordChange` = kullanıcının son güncellenme zamanı; `twoFactorEnabled` false |
+| GET | `/info` | `Security`. `lastLoginAt/lastLoginIp` son başarılı girişten; `lastPasswordChange` = kullanıcının son güncellenme zamanı; `twoFactorEnabled` = 2FA açık mı |
 | GET | `/login-history` | `pageNumber=1, pageSize=10` → `LoginHistory[]` |
 | GET | `/settings` | `SecuritySettings` (kalıcı; ilk okumada varsayılanlar `true,false,true,false,30`) |
 | PUT | `/settings` | `SecuritySettings` gövdesi kaydedilir → 200 `SecuritySettings` |
 | POST | `/change-password` | `{currentPassword, newPassword(6..100), confirmPassword}` → 200 data `"Password changed successfully"`. Eşleşmezse 400 `VALIDATION_ERROR` "New password and confirm password do not match"; mevcut şifre hatalı → 400 `INVALID_PASSWORD` "Current password is incorrect" |
 | POST | `/update-email` | `{newEmail, currentPassword}` → 200 data `"Email updated successfully"`; şifre hatalı → 400 `INVALID_PASSWORD`; e-posta kullanımda → 400 `EMAIL_TAKEN` "Email address is already in use". `isEmailVerified` false olur. |
 | POST | `/logout-all-devices` | Çağıran token **hariç** kullanıcının diğer tüm token'larını geçersiz kılar → 200 data `"All devices logged out successfully"` |
-| POST | `/enable-2fa`, `/disable-2fa` | Şifre doğrulayan taslak uçlar (`{password}`, `{password, verificationCode}`); 2FA henüz uygulanmadı |
+| POST | `/enable-2fa`, `/disable-2fa` | `{password, verificationCode}`. .NET'te gerçek TOTP doğrulaması yapar (§8); Spring'de şifre doğrulayan taslak uçlardır |
 
 ### 4.14 Ayarlar — `/api/settings` (Kullanıcı; her zaman çağıranın ayarları)
 
@@ -428,6 +430,9 @@ Sırasıyla:
 node scripts/contract-smoke.mjs run http://localhost:5000 out-dotnet.json
 node scripts/contract-smoke.mjs run http://localhost:8081 out-spring.json
 node scripts/contract-smoke.mjs compare out-dotnet.json out-spring.json
+
+# §8'deki uçlar dahil (yalnızca .NET):
+node scripts/contract-smoke.mjs run http://localhost:5000 out-dotnet.json --extended
 ```
 
 `run` her çağrının durum kodunu, `success`/`errorCode` değerlerini ve JSON şeklini kaydeder; `compare`
@@ -443,22 +448,30 @@ Aşağıdaki uçlar ve ek alanlar mevcut sözleşmeyle geriye dönük tam uyumlu
   - `AuthResponse` artık rotasyonlu `refreshToken` içerir.
   - `POST /api/auth/refresh` (`{ refreshToken }`) → rotasyon ve yeniden kullanım tespitli yeni token çifti.
   - `POST /api/auth/logout` (isteğe bağlı `{ refreshToken? }`) → çağıran JWT'nin `jti` değerini `revoked_tokens` tablosuna ekleyerek tek cihaz oturumunu anında iptal eder.
-  - `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/request-email-verification`, `POST /api/auth/verify-email`.
-  - `POST /api/auth/login` 2FA etkin kullanıcılar için isteğe bağlı `twoFactorCode` kabul eder (`401 TWO_FACTOR_REQUIRED` / `INVALID_TWO_FACTOR_CODE`).
+  - `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`, `POST /api/auth/request-email-verification` (Kullanıcı), `POST /api/auth/verify-email`. E-posta gönderilemeyen kurulumda ilk ve üçüncü uç 503 `EMAIL_UNAVAILABLE` döner; gönderim hatası `forgot-password` cevabını değiştirmez. Kodlar gönderildikleri adrese bağlıdır.
+  - Kayıt ve `update-email` doğrulama e-postasını kendiliğinden gönderir.
+  - `POST /api/auth/login` 2FA etkin kullanıcılar için isteğe bağlı `twoFactorCode` (TOTP veya kurtarma kodu) kabul eder (`401 TWO_FACTOR_REQUIRED` / `INVALID_TWO_FACTOR_CODE`).
 - **TOTP 2FA (`/api/security`):**
-  - `POST /api/security/2fa/setup` (`{ password }`) → `{ secret, otpAuthUri }`.
-  - `POST /api/security/enable-2fa` ve `POST /api/security/disable-2fa` gerçek RFC 6238 TOTP doğrulaması yapar.
+  - `POST /api/security/2fa/setup` (`{ password }`) → `{ secret, otpAuthUri, recoveryCodes: string[8] }`. 2FA açıkken 400 `TWO_FACTOR_ALREADY_ENABLED`. Kurtarma kodları yalnızca bu cevapta görünür.
+  - `POST /api/security/enable-2fa` (`{ password, verificationCode }`) → kurulum yapılmadıysa 400 `TWO_FACTOR_NOT_CONFIGURED`.
+  - `POST /api/security/disable-2fa` (`{ password, verificationCode }`) TOTP veya kurtarma kodu kabul eder; `twoFactorRequired` açıkken 400 `TWO_FACTOR_ENFORCED`.
+  - `POST /api/security/2fa/recovery-codes` (`{ password, verificationCode }`) → `{ recoveryCodes }`; eskileri geçersiz olur. Her kurtarma kodu tek kullanımlıktır.
+  - `PUT /api/security/settings`: `twoFactorRequired` yalnızca 2FA açıkken `true` yapılabilir (400 `TWO_FACTOR_NOT_CONFIGURED`).
 - **Kullanıcı Profili & Admin Yönetimi (`/api/user`):**
-  - `GET /api/user/me`, `PUT /api/user/me`, `DELETE /api/user/me` (`{ password }`).
+  - `GET /api/user/me`, `PUT /api/user/me`, `DELETE /api/user/me` (`{ password }`). Silme kişisel verileri kalıcı olarak anonimleştirir ve e-postayı serbest bırakır; sipariş ve fatura kayıtları kalır.
   - Admin: `GET /api/user/admin`, `GET /api/user/admin/{id}`, `PUT /api/user/admin/{id}/status`, `PUT /api/user/admin/{id}/role`.
 - **Kuponlar (`/api/coupon`):**
   - `POST /api/coupon/validate` (Kullanıcı); Admin CRUD: `GET/POST /api/coupon`, `GET/PUT/DELETE /api/coupon/{id}`.
+  - İsteğe bağlı `maxUsagePerUser`: iptal edilmemiş siparişler sayılır, aşılırsa 400 `COUPON_USER_LIMIT_REACHED`. Sipariş iptal edilince kullanım hakkı geri verilir; iadede verilmez.
 - **Siparişler (`/api/order`):**
   - `CreateOrderDto` isteğe bağlı `billingAddressId` ve `couponCode` kabul eder; sipariş anındaki adres, maskeli ödeme yöntemi ve ürün adı/görseli snapshot olarak saklanır.
-  - `GET /api/order/{id}/invoice` → KDV kırılımlı fatura özeti.
+  - `GET /api/order/{id}/invoice` → KDV kırılımlı fatura özeti; alıcı bilgisi sipariş anındaki hâlidir.
+  - `Auth:RequireVerifiedEmailForCheckout` açıksa e-postası doğrulanmamış kullanıcı 403 `EMAIL_NOT_VERIFIED` alır (varsayılan kapalı).
   - Durum geçişleri sonlu durum makinesiyle (`INVALID_STATUS_TRANSITION`) ve iyimser kilitle (`version`) korunur; iptal/iadede otomatik ödeme iadesi (`paymentStatus: "Refunded"`) tetiklenir.
 - **Ürün Varyantları ve Çoklu Görseller (`/api/product/{id}`):**
   - `GET/POST /api/product/{id}/variants`, `PUT/DELETE /api/product/{id}/variants/{variantId}`.
+  - Satın alma: `/api/cart/add`, `/api/cart/update` ve sipariş kalemleri isteğe bağlı `variantId` alır; `DELETE /api/cart/remove/{productId}?variantId=`. Gönderilmezse ürünün kendisi, kendi stoğundan satılır. Varyant başka ürüne aitse veya pasifse 400 `VARIANT_NOT_FOUND` (siparişte `CHECKOUT_FAILED`).
+  - `CartItem` ve `OrderItem` `variantId?, variantName?, sku?` içerir. `priceOverride` liste fiyatının yerine geçer, ürün indirimi ona da uygulanır; stok varyantın `stockQuantity` değeridir.
   - `GET/POST /api/product/{id}/images`, `DELETE /api/product/{id}/images/{imageId}`.
 - **Yorumlar (`/api/review`):**
   - `POST /api/review/{id}/helpful` → faydalı oyunu açar/kapatır (`helpfulCount`, `isHelpful`).
