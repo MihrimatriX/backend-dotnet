@@ -4,7 +4,7 @@
 
   <PropertyGroup>
 
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
 
     <ImplicitUsings>enable</ImplicitUsings>
 
@@ -22,17 +22,17 @@
 
   <ItemGroup>
 
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.16" />
 
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
 
-    <PackageReference Include="Testcontainers.PostgreSql" Version="4.11.0" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
 
-    <PackageReference Include="Npgsql" Version="9.0.0" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
 
-    <PackageReference Include="Testcontainers.RabbitMq" Version="4.11.0" />
+    <PackageReference Include="Testcontainers.RabbitMq" Version="4.17.0" />
 
-    <PackageReference Include="Testcontainers.Redis" Version="4.11.0" />
+    <PackageReference Include="Testcontainers.Redis" Version="4.17.0" />
 
     <PackageReference Include="xunit" Version="2.9.3" />
 

@@ -74,7 +74,7 @@ Windows/PowerShell için: `./scripts/docker-up.ps1` (kapatma `./scripts/docker-d
 
 ### Seçenek 2 — Yerelde (SQLite, dış servis gerekmez)
 
-Gereken: .NET 9 SDK (`global.json` 9.x'e sabitler).
+Gereken: .NET 10 SDK (`global.json`; daha yeni SDK de kullanılır).
 
 ```bash
 dotnet run                      # http://localhost:5000

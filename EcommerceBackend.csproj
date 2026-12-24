@@ -4,7 +4,7 @@
 
   <PropertyGroup>
 
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
 
     <Nullable>enable</Nullable>
 
@@ -20,26 +20,29 @@
 
   <ItemGroup>
 
-    <PackageReference Include="BCrypt.Net-Next" Version="4.1.0" />
+    <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
 
-    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="9.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
 
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.0" />
-
-
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="9.0.0" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
 
 
-    <PackageReference Include="Swashbuckle.AspNetCore" Version="7.3.2" />
-
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="9.0.0" />
-
-    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.17.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.16" />
 
 
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.1" />
+
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
+
+    <!-- Dolaylı bağımlılık: 10.0.2'deki GHSA-jhxf-6qff-p2jg açığı için yamalı sürüme sabitlendi -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
 
 
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.0" />
+
+
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
 
 
 
@@ -50,18 +53,18 @@
 
 
 
-    <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="9.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.16" />
 
-    <PackageReference Include="StackExchange.Redis" Version="2.12.14" />
+    <PackageReference Include="StackExchange.Redis" Version="2.13.26" />
 
     <PackageReference Include="AspNetCore.HealthChecks.Redis" Version="9.0.0" />
 
 
 
     <!-- v9+ ticari lisans (MT_LICENSE) gerektirir; OSS/docker geliştirme için 8.x -->
-    <PackageReference Include="MassTransit" Version="8.5.8" />
+    <PackageReference Include="MassTransit" Version="8.5.13" />
 
-    <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.8" />
+    <PackageReference Include="MassTransit.RabbitMQ" Version="8.5.13" />
 
 
 
@@ -70,7 +73,7 @@
 
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
 
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
 
     <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
 
