@@ -12,15 +12,19 @@ using EcommerceBackend.Infrastructure.Messaging.Consumers;
 using EcommerceBackend.Infrastructure.Messaging.Outbox;
 using EcommerceBackend.Infrastructure.Options;
 using MassTransit;
+using Microsoft.Extensions.Caching.StackExchangeRedis;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using StackExchange.Redis;
 
 namespace EcommerceBackend.Infrastructure.DependencyInjection;
 
 public static class ServiceCollectionExtensions
 {
-    public static string ResolveRedisConnectionString(this IConfiguration configuration) =>
+    private static readonly TimeSpan RedisHealthCheckTimeout = TimeSpan.FromSeconds(3);
+
+    private static string ResolveRedisConnectionString(this IConfiguration configuration) =>
         configuration["Redis:ConnectionString"]
         ?? configuration.GetConnectionString("Redis")
         ?? "localhost:6379";
@@ -37,15 +41,14 @@ public static class ServiceCollectionExtensions
         services.Configure<RefreshTokenOptions>(configuration.GetSection(RefreshTokenOptions.SectionName));
         services.Configure<DataRetentionOptions>(configuration.GetSection(DataRetentionOptions.SectionName));
 
-        var redisConnection = configuration.ResolveRedisConnectionString();
+        var redisOptions = RedisConnection.ParseOptions(configuration.ResolveRedisConnectionString());
         var redisSection = configuration.GetSection(RedisInfrastructureOptions.SectionName)
             .Get<RedisInfrastructureOptions>() ?? new RedisInfrastructureOptions();
 
-        services.AddStackExchangeRedisCache(options =>
-        {
-            options.Configuration = redisConnection;
-            options.InstanceName = redisSection.InstanceName;
-        });
+        services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(redisOptions));
+        services.AddStackExchangeRedisCache(options => options.InstanceName = redisSection.InstanceName);
+        services.AddOptions<RedisCacheOptions>().Configure<IServiceProvider>((options, sp) =>
+            options.ConnectionMultiplexerFactory = () => Task.FromResult(sp.GetRequiredService<IConnectionMultiplexer>()));
 
         services.AddSingleton<ICatalogReadCache, RedisCatalogReadCache>();
         services.AddSingleton<ITotpService, TotpService>();
@@ -112,8 +115,7 @@ public static class ServiceCollectionExtensions
 
     public static IHealthChecksBuilder AddEcommerceInfrastructureHealthChecks(
         this IHealthChecksBuilder healthChecks,
-        IConfiguration configuration,
-        string redisConnectionString)
+        IConfiguration configuration)
     {
         // Veritabanı (PostgreSQL / SQLite): erişilemezse Unhealthy ve readiness 503 döner.
         healthChecks.AddCheck<DatabaseHealthCheck>(
@@ -122,7 +124,12 @@ public static class ServiceCollectionExtensions
             tags: new[] { "infra", "db", "ready" });
 
         // Redis yalnızca katalog önbelleği (§6: opsiyonel): erişilemezse Degraded, API çalışmaya devam eder.
-        healthChecks.AddRedis(redisConnectionString, name: "redis", failureStatus: HealthStatus.Degraded, tags: new[] { "infra", "cache", "ready" });
+        healthChecks.AddRedis(
+            sp => sp.GetRequiredService<IConnectionMultiplexer>(),
+            name: "redis",
+            failureStatus: HealthStatus.Degraded,
+            tags: new[] { "infra", "cache", "ready" },
+            timeout: RedisHealthCheckTimeout);
 
         var rabbit = configuration.GetSection(RabbitMqOptions.SectionName).Get<RabbitMqOptions>() ?? new RabbitMqOptions();
         if (!string.Equals(rabbit.Transport, "RabbitMq", StringComparison.OrdinalIgnoreCase))

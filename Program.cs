@@ -109,11 +109,9 @@ builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptio
 
 builder.Services.AddEcommerceInfrastructure(builder.Configuration);
 
-var redisConnection = builder.Configuration.ResolveRedisConnectionString();
-
 builder.Services.AddHealthChecks()
     .AddCheck("self", () => HealthCheckResult.Healthy("Application is healthy"))
-    .AddEcommerceInfrastructureHealthChecks(builder.Configuration, redisConnection);
+    .AddEcommerceInfrastructureHealthChecks(builder.Configuration);
 
 // Reverse proxy arkasında gerçek istemci IP'si (hız limiti, giriş geçmişi). Varsayılan yalnızca loopback'e güvenir;
 // proxy başka bir host'taysa adresi ForwardedHeaders:KnownProxies listesine ekleyin.
