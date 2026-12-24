@@ -10,6 +10,9 @@ namespace EcommerceBackend.Domain.Entities
         [Required(ErrorMessage = "Product ID is required")]
         public int ProductId { get; set; }
 
+        /// <summary>Satılan varyant; stok bu varyanttan düşülür ve iptalde ona iade edilir.</summary>
+        public int? ProductVariantId { get; set; }
+
         [Required(ErrorMessage = "Quantity is required")]
         [Range(1, int.MaxValue, ErrorMessage = "Quantity must be positive")]
         public int Quantity { get; set; }
@@ -28,10 +31,17 @@ namespace EcommerceBackend.Domain.Entities
         /// <summary>Sipariş anındaki ürün görseli.</summary>
         public string? ProductImageUrlSnapshot { get; set; }
 
+        [StringLength(150)]
+        public string? VariantNameSnapshot { get; set; }
+
+        [StringLength(64)]
+        public string? VariantSkuSnapshot { get; set; }
+
         public decimal TotalPrice => (UnitPrice - Discount) * Quantity;
 
         // Navigation properties
         public virtual Order Order { get; set; } = null!;
         public virtual Product Product { get; set; } = null!;
+        public virtual ProductVariant? ProductVariant { get; set; }
     }
 }

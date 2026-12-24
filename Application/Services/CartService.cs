@@ -21,14 +21,18 @@ namespace EcommerceBackend.Application.Services
 
         /// <summary>
         /// Sepet (§5.1): satır fiyatı = indirimli satış fiyatı; satır tutarı stokla sınırlı miktar üzerinden;
-        /// pasif ürünler gösterilmez.
+        /// pasif ürün ve varyantlar gösterilmez.
         /// </summary>
         private async Task<CartDto> BuildCartDtoAsync(int userId)
         {
             var rows = await _context.CartItems
                 .AsNoTracking()
                 .Include(c => c.Product)
-                .Where(c => c.UserId == userId && c.IsActive && c.Product.IsActive)
+                .Include(c => c.ProductVariant)
+                .Where(c => c.UserId == userId
+                    && c.IsActive
+                    && c.Product.IsActive
+                    && (c.ProductVariant == null || c.ProductVariant.IsActive))
                 .OrderBy(c => c.CreatedAt)
                 .ThenBy(c => c.Id)
                 .ToListAsync();
@@ -36,17 +40,22 @@ namespace EcommerceBackend.Application.Services
             var items = rows.Select(row =>
             {
                 var product = row.Product;
-                var unit = ProductPricing.EffectiveUnitPrice(product.UnitPrice, product.Discount);
-                var fulfilledQty = Math.Min(row.Quantity, Math.Max(0, product.UnitInStock));
+                var variant = row.ProductVariant;
+                var unit = ProductPricing.EffectiveUnitPrice(product, variant);
+                var stock = ProductPricing.AvailableStock(product, variant);
+                var fulfilledQty = Math.Min(row.Quantity, Math.Max(0, stock));
                 return new CartItemDto
                 {
                     ProductId = product.Id,
+                    VariantId = variant?.Id,
                     ProductName = product.ProductName,
-                    ProductImageUrl = product.ImageUrl,
+                    VariantName = variant?.VariantName,
+                    Sku = variant?.Sku,
+                    ProductImageUrl = variant?.ImageUrl ?? product.ImageUrl,
                     UnitPrice = unit,
                     Quantity = row.Quantity,
                     TotalPrice = unit * fulfilledQty,
-                    IsAvailable = product.UnitInStock > 0 && product.UnitInStock >= row.Quantity,
+                    IsAvailable = stock > 0 && stock >= row.Quantity,
                 };
             }).ToList();
 
@@ -68,20 +77,20 @@ namespace EcommerceBackend.Application.Services
             BaseResponseDto<CartDto>.SuccessResult("Sepet getirildi", await BuildCartDtoAsync(userId));
 
         /// <summary>Miktar mevcut satıra eklenir ve stokla sınırlanır.</summary>
-        public async Task<BaseResponseDto<CartDto>> AddToCartAsync(int userId, int productId, int quantity)
+        public async Task<BaseResponseDto<CartDto>> AddToCartAsync(int userId, int productId, int? variantId, int quantity)
         {
             if (quantity <= 0)
                 return BaseResponseDto<CartDto>.Fail("Adet 0'dan büyük olmalıdır.", ErrorCodes.InvalidQuantity);
 
-            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId && p.IsActive);
-            if (product == null)
-                return ProductUnavailable();
+            var (stock, error) = await FindStockAsync(productId, variantId);
+            if (error != null)
+                return error;
 
-            if (product.UnitInStock < 1)
+            if (stock < 1)
                 return BaseResponseDto<CartDto>.Fail("Bu ürün stokta yok.", ErrorCodes.OutOfStock);
 
-            var line = await FindLineAsync(userId, productId);
-            var newQty = Math.Min((line?.Quantity ?? 0) + quantity, product.UnitInStock);
+            var line = await FindLineAsync(userId, productId, variantId);
+            var newQty = (int)Math.Min((long)(line?.Quantity ?? 0) + quantity, stock);
 
             if (line == null)
             {
@@ -89,6 +98,7 @@ namespace EcommerceBackend.Application.Services
                 {
                     UserId = userId,
                     ProductId = productId,
+                    ProductVariantId = variantId,
                     Quantity = newQty,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow,
@@ -105,22 +115,22 @@ namespace EcommerceBackend.Application.Services
         }
 
         /// <summary>Miktarı ayarlar; <c>quantity ≤ 0</c> satırı siler.</summary>
-        public async Task<BaseResponseDto<CartDto>> UpdateCartItemAsync(int userId, int productId, int quantity)
+        public async Task<BaseResponseDto<CartDto>> UpdateCartItemAsync(int userId, int productId, int? variantId, int quantity)
         {
             if (quantity <= 0)
             {
-                await RemoveLineAsync(userId, productId);
+                await RemoveLineAsync(userId, productId, variantId);
                 return BaseResponseDto<CartDto>.SuccessResult("Cart item removed", await BuildCartDtoAsync(userId));
             }
 
-            var product = await _context.Products.FirstOrDefaultAsync(p => p.Id == productId && p.IsActive);
-            if (product == null)
-                return ProductUnavailable();
+            var (stock, error) = await FindStockAsync(productId, variantId);
+            if (error != null)
+                return error;
 
-            if (product.UnitInStock < quantity)
+            if (stock < quantity)
                 return BaseResponseDto<CartDto>.Fail("Stokta yeterli ürün yok. Miktarı düşürün.", ErrorCodes.InsufficientStock);
 
-            var line = await FindLineAsync(userId, productId);
+            var line = await FindLineAsync(userId, productId, variantId);
             if (line == null)
                 return BaseResponseDto<CartDto>.Fail("Bu ürün sepetinizde yok.", ErrorCodes.NotInCart);
 
@@ -132,9 +142,9 @@ namespace EcommerceBackend.Application.Services
         }
 
         /// <summary>İdempotent: satır yoksa da başarılıdır.</summary>
-        public async Task<BaseResponseDto<bool>> RemoveFromCartAsync(int userId, int productId)
+        public async Task<BaseResponseDto<bool>> RemoveFromCartAsync(int userId, int productId, int? variantId)
         {
-            await RemoveLineAsync(userId, productId);
+            await RemoveLineAsync(userId, productId, variantId);
             return BaseResponseDto<bool>.SuccessResult("Product removed from cart successfully", true);
         }
 
@@ -156,20 +166,34 @@ namespace EcommerceBackend.Application.Services
         public async Task<BaseResponseDto<int>> GetCartItemCountAsync(int userId) =>
             BaseResponseDto<int>.SuccessResult("Cart item count retrieved successfully", (await BuildCartDtoAsync(userId)).TotalItems);
 
-        private Task<CartItem?> FindLineAsync(int userId, int productId) =>
-            _context.CartItems.FirstOrDefaultAsync(c => c.UserId == userId && c.ProductId == productId && c.IsActive);
-
-        private async Task RemoveLineAsync(int userId, int productId)
+        private async Task<(int Stock, BaseResponseDto<CartDto>? Error)> FindStockAsync(int productId, int? variantId)
         {
-            var line = await FindLineAsync(userId, productId);
+            var product = await _context.Products.AsNoTracking().FirstOrDefaultAsync(p => p.Id == productId && p.IsActive);
+            if (product == null)
+                return (0, BaseResponseDto<CartDto>.Fail("Ürün bulunamadı veya satışta değil.", ErrorCodes.ProductNotFound));
+
+            if (variantId == null)
+                return (ProductPricing.AvailableStock(product, null), null);
+
+            var variant = await _context.ProductVariants.AsNoTracking()
+                .FirstOrDefaultAsync(v => v.Id == variantId && v.ProductId == productId && v.IsActive);
+            return variant == null
+                ? (0, BaseResponseDto<CartDto>.Fail("Ürün varyantı bulunamadı veya satışta değil.", ErrorCodes.VariantNotFound))
+                : (ProductPricing.AvailableStock(product, variant), null);
+        }
+
+        private Task<CartItem?> FindLineAsync(int userId, int productId, int? variantId) =>
+            _context.CartItems.FirstOrDefaultAsync(c =>
+                c.UserId == userId && c.ProductId == productId && c.ProductVariantId == variantId && c.IsActive);
+
+        private async Task RemoveLineAsync(int userId, int productId, int? variantId)
+        {
+            var line = await FindLineAsync(userId, productId, variantId);
             if (line == null)
                 return;
 
             _context.CartItems.Remove(line);
             await _context.SaveChangesAsync();
         }
-
-        private static BaseResponseDto<CartDto> ProductUnavailable() =>
-            BaseResponseDto<CartDto>.Fail("Ürün bulunamadı veya satışta değil.", ErrorCodes.ProductNotFound);
     }
 }

@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using EcommerceBackend.Infrastructure.Data;
 using EcommerceBackend.Infrastructure.Repositories;
+using EcommerceBackend.Application.Abstractions.Email;
 using EcommerceBackend.Application.Services;
 using EcommerceBackend.Application.Options;
 using EcommerceBackend.Application.Serialization;
+using EcommerceBackend.Infrastructure.Configuration;
 using EcommerceBackend.Infrastructure.DependencyInjection;
 using EcommerceBackend.Infrastructure.Middleware;
 using EcommerceBackend.Infrastructure.Security;
@@ -11,7 +13,7 @@ using EcommerceBackend.Infrastructure.Web;
 using Serilog;
 using Prometheus;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -73,19 +75,9 @@ builder.Services.AddSwaggerGen(c =>
         Description = "JWT Authorization header using the Bearer scheme. Example: \"Authorization: Bearer {token}\""
     });
 
-    c.AddSecurityRequirement(new OpenApiSecurityRequirement
+    c.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
-        {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
     });
 });
 
@@ -114,7 +106,6 @@ builder.Services.AddMemoryCache();
 builder.Services.Configure<CheckoutOptions>(builder.Configuration.GetSection(CheckoutOptions.SectionName));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
-builder.Services.AddScoped<ICheckoutPaymentSimulator, CheckoutPaymentSimulator>();
 
 builder.Services.AddEcommerceInfrastructure(builder.Configuration);
 
@@ -163,33 +154,7 @@ builder.Services.AddApiCors(builder.Configuration);
 builder.Services.AddApiRateLimiting(builder.Configuration);
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
 if (builder.Environment.IsProduction())
-{
-    // Repoda commit'li anahtarlar herkese açık: üretimde Jwt__Key ortam değişkeni zorunlu.
-    if (System.Text.Encoding.UTF8.GetByteCount(jwtOptions.Key) < 32
-        || jwtOptions.Key.StartsWith("mySecretKey", StringComparison.Ordinal))
-    {
-        throw new InvalidOperationException(
-            "Jwt:Key üretimde Jwt__Key ortam değişkeniyle verilmeli (en az 32 bayt, repodaki örnek anahtar olamaz).");
-    }
-
-    var prodAuthOptions = builder.Configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
-    if (prodAuthOptions.AdminEmails.Any(e => AuthOptions.DemoAdminEmails.Contains(e?.Trim(), StringComparer.OrdinalIgnoreCase)))
-    {
-        throw new InvalidOperationException(
-            "Auth:AdminEmails üretimde demo yönetici e-postalarını (admin@example.com, manager@shop.demo) içeremez.");
-    }
-
-    var prodRabbit = builder.Configuration.GetSection(EcommerceBackend.Infrastructure.Options.RabbitMqOptions.SectionName)
-        .Get<EcommerceBackend.Infrastructure.Options.RabbitMqOptions>() ?? new();
-    if (string.Equals(prodRabbit.Transport.Trim(), "RabbitMq", StringComparison.OrdinalIgnoreCase)
-        && (string.IsNullOrWhiteSpace(prodRabbit.Host)
-            || string.IsNullOrWhiteSpace(prodRabbit.Username)
-            || string.IsNullOrWhiteSpace(prodRabbit.Password)))
-    {
-        throw new InvalidOperationException(
-            "RabbitMq:Host, RabbitMq:Username ve RabbitMq:Password üretimde zorunludur.");
-    }
-}
+    ProductionConfigurationValidator.Validate(builder.Configuration);
 builder.Services.AddApiJwtAuthentication(jwtOptions);
 
 var app = builder.Build();
@@ -235,8 +200,18 @@ app.MapGet("/", () => "E-Commerce API is running!");
 app.MapGet("/health", () => "OK");
 app.MapGet("/actuator/health", () => Results.Json(new { status = "UP" }));
 var prometheusEndpoint = app.MapMetrics("/actuator/prometheus");
-if (app.Environment.IsProduction())
-    prometheusEndpoint.RequireAuthorization(policy => policy.RequireRole(UserRoles.Admin));
+var scrapeToken = app.Configuration[MetricsAccess.ScrapeTokenKey];
+if (app.Environment.IsProduction() || !string.IsNullOrWhiteSpace(scrapeToken))
+{
+    prometheusEndpoint.RequireAuthorization(policy => policy.RequireAssertion(
+        context => context.Resource is HttpContext http && MetricsAccess.IsAllowed(http, scrapeToken)));
+}
+
+if (!app.Services.GetRequiredService<IEmailSender>().CanDeliver)
+{
+    Log.Warning(
+        "Email:SmtpHost yapılandırılmamış: e-postalar gönderilmeyecek, forgot-password ve e-posta doğrulama 503 dönecek.");
+}
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

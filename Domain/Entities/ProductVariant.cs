@@ -20,8 +20,10 @@ public class ProductVariant : BaseEntity
     [StringLength(50)]
     public string? Size { get; set; }
 
+    /// <summary>Varyantın liste fiyatı; null ise ürününki. Ürün indirimi bunun üzerine de uygulanır.</summary>
     public decimal? PriceOverride { get; set; }
 
+    /// <summary>Varyantın kendi stoğu (ürün stoğundan bağımsız); iyimser eşzamanlılık belirteci.</summary>
     public int StockQuantity { get; set; }
 
     public string? ImageUrl { get; set; }

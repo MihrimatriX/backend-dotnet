@@ -1,3 +1,4 @@
+using EcommerceBackend.Application.Abstractions.Email;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Application.Security;
@@ -14,11 +15,22 @@ namespace EcommerceBackend.Application.Services
 
         private readonly ApplicationDbContext _context;
         private readonly ITotpService _totpService;
+        private readonly ISecondFactorService _secondFactor;
+        private readonly IAuthService _authService;
+        private readonly IEmailQueue _emailQueue;
 
-        public SecurityService(ApplicationDbContext context, ITotpService totpService)
+        public SecurityService(
+            ApplicationDbContext context,
+            ITotpService totpService,
+            ISecondFactorService secondFactor,
+            IAuthService authService,
+            IEmailQueue emailQueue)
         {
             _context = context;
             _totpService = totpService;
+            _secondFactor = secondFactor;
+            _authService = authService;
+            _emailQueue = emailQueue;
         }
 
         /// <summary><c>lastLoginAt/lastLoginIp</c> son başarılı girişten; <c>recentLogins</c> en yeni 5 kayıt.</summary>
@@ -95,15 +107,25 @@ namespace EcommerceBackend.Application.Services
             if (taken)
                 return BaseResponseDto<string>.Fail("Email address is already in use", ErrorCodes.EmailTaken);
 
+            // Aynı adres yeniden kaydedilirse doğrulama kaybolmasın.
+            if (user.Email == newEmail)
+                return BaseResponseDto<string>.SuccessResult("Email updated successfully", "Email updated successfully");
+
             user.Email = newEmail;
             user.IsEmailVerified = false;
             user.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync();
 
+            if (_emailQueue.CanDeliver)
+                await _authService.SendEmailVerificationAsync(user);
+
             return BaseResponseDto<string>.SuccessResult("Email updated successfully", "Email updated successfully");
         }
 
-        /// <summary>Authenticator uygulaması için yeni TOTP gizli anahtarı üretir; doğrulama sonrası etkinleştirilir.</summary>
+        /// <summary>
+        /// Authenticator uygulaması için yeni TOTP gizli anahtarı ve kurtarma kodları üretir; doğrulama sonrası etkinleşir.
+        /// 2FA zaten açıkken reddedilir: aksi hâlde yarım kalan kurulum çalışan anahtarı ezip kullanıcıyı kilitlerdi.
+        /// </summary>
         public async Task<BaseResponseDto<TwoFactorSetupDto>> SetupTwoFactorAsync(int userId, EnableTwoFactorDto dto)
         {
             var user = await FindActiveUserAsync(userId);
@@ -113,22 +135,28 @@ namespace EcommerceBackend.Application.Services
             if (!AuthService.VerifyPassword(dto.Password, user.Password))
                 return BaseResponseDto<TwoFactorSetupDto>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
 
+            if (user.TwoFactorEnabled)
+                return TwoFactorAlreadyEnabled<TwoFactorSetupDto>();
+
             var secret = _totpService.GenerateSecret();
             user.TwoFactorSecret = secret;
             user.UpdatedAt = DateTime.UtcNow;
+            var recoveryCodes = await _secondFactor.ReplaceRecoveryCodesAsync(userId);
             await _context.SaveChangesAsync();
 
             var setup = new TwoFactorSetupDto
             {
                 Secret = secret,
                 OtpAuthUri = _totpService.BuildOtpAuthUri(TotpIssuer, user.Email, secret),
+                RecoveryCodes = recoveryCodes,
             };
 
             return BaseResponseDto<TwoFactorSetupDto>.SuccessResult("Two-factor authentication setup initialized", setup);
         }
 
         /// <summary>
-        /// TOTP 2FA etkinleştirir: kurulum anahtarı varsa doğrulama kodunu kontrol eder, yoksa yeni gizli anahtar üretip etkinleştirir.
+        /// TOTP 2FA etkinleştirir. Önce <c>2fa/setup</c> çağrılmış olmalı ve kod o anahtarla üretilmelidir; böylece
+        /// kullanıcının görmediği bir anahtarla hesap kilitlenemez.
         /// </summary>
         public async Task<BaseResponseDto<string>> EnableTwoFactorAsync(int userId, EnableTwoFactorDto enableTwoFactorDto)
         {
@@ -139,19 +167,20 @@ namespace EcommerceBackend.Application.Services
             if (!AuthService.VerifyPassword(enableTwoFactorDto.Password, user.Password))
                 return BaseResponseDto<string>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
 
-            if (!string.IsNullOrWhiteSpace(user.TwoFactorSecret))
+            if (user.TwoFactorEnabled)
+                return TwoFactorAlreadyEnabled<string>();
+
+            if (string.IsNullOrWhiteSpace(user.TwoFactorSecret))
             {
-                if (string.IsNullOrWhiteSpace(enableTwoFactorDto.VerificationCode)
-                    || !_totpService.VerifyCode(user.TwoFactorSecret, enableTwoFactorDto.VerificationCode))
-                {
-                    return BaseResponseDto<string>.Fail(
-                        "Invalid verification code.",
-                        ErrorCodes.InvalidTwoFactorCode);
-                }
+                return BaseResponseDto<string>.Fail(
+                    "Two-factor authentication is not set up. Call /api/security/2fa/setup first.",
+                    ErrorCodes.TwoFactorNotConfigured);
             }
-            else
+
+            if (string.IsNullOrWhiteSpace(enableTwoFactorDto.VerificationCode)
+                || !_totpService.VerifyCode(user.TwoFactorSecret, enableTwoFactorDto.VerificationCode))
             {
-                user.TwoFactorSecret = _totpService.GenerateSecret();
+                return BaseResponseDto<string>.Fail("Invalid verification code.", ErrorCodes.InvalidTwoFactorCode);
             }
 
             user.TwoFactorEnabled = true;
@@ -163,7 +192,7 @@ namespace EcommerceBackend.Application.Services
                 "Two-factor authentication enabled successfully");
         }
 
-        /// <summary>Şifre ve geçerli TOTP kodu doğrulandıktan sonra 2FA'yı kapatır.</summary>
+        /// <summary>Şifre ve TOTP (veya kurtarma) kodu doğrulandıktan sonra 2FA'yı kapatır.</summary>
         public async Task<BaseResponseDto<string>> DisableTwoFactorAsync(int userId, DisableTwoFactorDto disableTwoFactorDto)
         {
             var user = await FindActiveUserAsync(userId);
@@ -176,17 +205,53 @@ namespace EcommerceBackend.Application.Services
             if (!user.TwoFactorEnabled || string.IsNullOrWhiteSpace(user.TwoFactorSecret))
                 return BaseResponseDto<string>.Fail("Two-factor authentication is not enabled.", ErrorCodes.TwoFactorNotConfigured);
 
-            if (!_totpService.VerifyCode(user.TwoFactorSecret, disableTwoFactorDto.VerificationCode))
+            if (await _context.SecuritySettings.AnyAsync(s => s.UserId == userId && s.TwoFactorRequired))
+            {
+                return BaseResponseDto<string>.Fail(
+                    "Two-factor authentication is required by your security settings. Turn off twoFactorRequired first.",
+                    ErrorCodes.TwoFactorEnforced);
+            }
+
+            if (!await _secondFactor.VerifyAsync(user, disableTwoFactorDto.VerificationCode))
                 return BaseResponseDto<string>.Fail("Invalid verification code.", ErrorCodes.InvalidTwoFactorCode);
 
             user.TwoFactorEnabled = false;
             user.TwoFactorSecret = null;
             user.UpdatedAt = DateTime.UtcNow;
+            await _secondFactor.RemoveRecoveryCodesAsync(userId);
             await _context.SaveChangesAsync();
 
             return BaseResponseDto<string>.SuccessResult(
                 "Two-factor authentication disabled successfully",
                 "Two-factor authentication disabled successfully");
+        }
+
+        /// <summary>Kurtarma kodlarını yeniler; eskilerinin tümü geçersiz olur.</summary>
+        public async Task<BaseResponseDto<RecoveryCodesDto>> RegenerateRecoveryCodesAsync(int userId, RegenerateRecoveryCodesDto dto)
+        {
+            var user = await FindActiveUserAsync(userId);
+            if (user == null)
+                return UserNotFound<RecoveryCodesDto>();
+
+            if (!AuthService.VerifyPassword(dto.Password, user.Password))
+                return BaseResponseDto<RecoveryCodesDto>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
+
+            if (!user.TwoFactorEnabled)
+            {
+                return BaseResponseDto<RecoveryCodesDto>.Fail(
+                    "Two-factor authentication is not enabled.",
+                    ErrorCodes.TwoFactorNotConfigured);
+            }
+
+            if (!await _secondFactor.VerifyAsync(user, dto.VerificationCode))
+                return BaseResponseDto<RecoveryCodesDto>.Fail("Invalid verification code.", ErrorCodes.InvalidTwoFactorCode);
+
+            var codes = await _secondFactor.ReplaceRecoveryCodesAsync(userId);
+            await _context.SaveChangesAsync();
+
+            return BaseResponseDto<RecoveryCodesDto>.SuccessResult(
+                "Recovery codes regenerated successfully",
+                new RecoveryCodesDto { RecoveryCodes = codes });
         }
 
         public async Task<BaseResponseDto<List<LoginHistoryDto>>> GetLoginHistoryAsync(int userId, int pageNumber = 1, int pageSize = 10)
@@ -215,10 +280,21 @@ namespace EcommerceBackend.Application.Services
                 settings == null ? new SecuritySettingsDto() : ToDto(settings));
         }
 
-        /// <summary>Upsert: kullanıcının kaydı yoksa oluşturulur.</summary>
+        /// <summary>
+        /// Upsert: kullanıcının kaydı yoksa oluşturulur. <c>twoFactorRequired</c> yalnızca 2FA etkinken açılabilir ve
+        /// açık kaldığı sürece 2FA kapatılamaz.
+        /// </summary>
         public async Task<BaseResponseDto<SecuritySettingsDto>> UpdateSecuritySettingsAsync(int userId, SecuritySettingsDto securitySettingsDto)
         {
             var settings = await _context.SecuritySettings.FirstOrDefaultAsync(s => s.UserId == userId);
+            var turnsOnRequirement = securitySettingsDto.TwoFactorRequired && settings is not { TwoFactorRequired: true };
+            if (turnsOnRequirement && !await _context.Users.AnyAsync(u => u.Id == userId && u.TwoFactorEnabled))
+            {
+                return BaseResponseDto<SecuritySettingsDto>.Fail(
+                    "2FA'yı zorunlu kılmadan önce iki adımlı doğrulamayı etkinleştirin.",
+                    ErrorCodes.TwoFactorNotConfigured);
+            }
+
             if (settings == null)
             {
                 settings = new SecuritySettings { UserId = userId, CreatedAt = DateTime.UtcNow };
@@ -298,6 +374,9 @@ namespace EcommerceBackend.Application.Services
             TwoFactorRequired = s.TwoFactorRequired,
             SessionTimeout = s.SessionTimeout
         };
+
+        private static BaseResponseDto<T> TwoFactorAlreadyEnabled<T>() =>
+            BaseResponseDto<T>.Fail("Two-factor authentication is already enabled.", ErrorCodes.TwoFactorAlreadyEnabled);
 
         private static BaseResponseDto<T> UserNotFound<T>() =>
             BaseResponseDto<T>.NotFound("User not found", ErrorCodes.UserNotFound);

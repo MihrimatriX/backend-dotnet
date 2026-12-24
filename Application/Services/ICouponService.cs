@@ -11,5 +11,8 @@ public interface ICouponService
     Task<BaseResponseDto<CouponDto>> UpdateCouponAsync(int id, UpdateCouponDto dto);
     Task<BaseResponseDto<string>> DeleteCouponAsync(int id);
     Task<BaseResponseDto<CouponValidationResultDto>> ValidateCouponAsync(int userId, ValidateCouponRequestDto dto);
-    Task<(Coupon? Coupon, decimal DiscountAmount, BaseResponseDto<OrderDto>? Error)> EvaluateForCheckoutAsync(string code, decimal subtotal);
+    Task<(Coupon? Coupon, decimal DiscountAmount, BaseResponseDto<OrderDto>? Error)> EvaluateForCheckoutAsync(int userId, string code, decimal subtotal);
+
+    /// <summary>İptal edilen siparişin kupon hakkını geri verir (kaydetmek çağırana aittir).</summary>
+    Task ReleaseUsageAsync(string couponCode);
 }

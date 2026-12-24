@@ -43,7 +43,7 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Password is required")]
         public string Password { get; set; } = string.Empty;
 
-        /// <summary>Önceden <c>/api/security/2fa/setup</c> çağrıldıysa TOTP doğrulama kodu.</summary>
+        /// <summary><c>/api/security/2fa/setup</c> ile alınan anahtarın ürettiği TOTP kodu (etkinleştirmede zorunlu).</summary>
         [StringLength(16)]
         public string? VerificationCode { get; set; }
     }
@@ -52,6 +52,25 @@ namespace EcommerceBackend.Application.DTOs
     {
         public string Secret { get; set; } = string.Empty;
         public string OtpAuthUri { get; set; } = string.Empty;
+
+        /// <summary>Tek kullanımlık kurtarma kodları; yalnızca bu cevapta gösterilir.</summary>
+        public IReadOnlyList<string> RecoveryCodes { get; set; } = [];
+    }
+
+    public class RecoveryCodesDto
+    {
+        public IReadOnlyList<string> RecoveryCodes { get; set; } = [];
+    }
+
+    public class RegenerateRecoveryCodesDto
+    {
+        [Required(ErrorMessage = "Password is required")]
+        public string Password { get; set; } = string.Empty;
+
+        /// <summary>TOTP kodu veya kalan bir kurtarma kodu.</summary>
+        [Required(ErrorMessage = "Verification code is required")]
+        [StringLength(32)]
+        public string VerificationCode { get; set; } = string.Empty;
     }
 
     public class DisableTwoFactorDto
@@ -59,7 +78,9 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Password is required")]
         public string Password { get; set; } = string.Empty;
 
+        /// <summary>TOTP kodu veya kullanılmamış bir kurtarma kodu.</summary>
         [Required(ErrorMessage = "Verification code is required")]
+        [StringLength(32)]
         public string VerificationCode { get; set; } = string.Empty;
     }
 

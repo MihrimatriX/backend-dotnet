@@ -72,6 +72,14 @@ namespace EcommerceBackend.Domain.Entities
         [StringLength(32)]
         public string? PaymentStatus { get; set; }
 
+        /// <summary>Fatura için sipariş anındaki alıcı adı; hesap silinse de yasal kayıt olarak kalır.</summary>
+        [StringLength(201)]
+        public string? BuyerNameSnapshot { get; set; }
+
+        /// <summary>Fatura için sipariş anındaki alıcı e-postası.</summary>
+        [StringLength(255)]
+        public string? BuyerEmailSnapshot { get; set; }
+
         /// <summary>Sipariş anındaki teslimat adresi anlık görüntüsü (JSON).</summary>
         public string? ShippingAddressSnapshotJson { get; set; }
 

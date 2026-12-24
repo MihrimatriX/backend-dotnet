@@ -10,8 +10,8 @@ public sealed class AuthOptionsTests
     {
         var opts = new AuthOptions();
         Assert.Empty(opts.AdminEmails);
-        Assert.Equal(UserRoles.User, opts.ResolveRole("admin@example.com"));
-        Assert.Equal(UserRoles.User, opts.ResolveRole("manager@shop.demo"));
+        Assert.Equal(UserRoles.User, opts.ResolveRole("admin@example.com", isEmailVerified: true));
+        Assert.Equal(UserRoles.User, opts.ResolveRole("manager@shop.demo", isEmailVerified: true));
     }
 
     [Fact]
@@ -19,8 +19,17 @@ public sealed class AuthOptionsTests
     {
         var opts = new AuthOptions { AdminEmails = ["ops@company.com"] };
 
-        Assert.Equal(UserRoles.Admin, opts.ResolveRole("OPS@company.com"));
-        Assert.Equal(UserRoles.Admin, opts.ResolveRole("regular@company.com", UserRoles.Admin));
-        Assert.Equal(UserRoles.User, opts.ResolveRole("regular@company.com", UserRoles.User));
+        Assert.Equal(UserRoles.Admin, opts.ResolveRole("OPS@company.com", isEmailVerified: true));
+        Assert.Equal(UserRoles.Admin, opts.ResolveRole("regular@company.com", isEmailVerified: false, UserRoles.Admin));
+        Assert.Equal(UserRoles.User, opts.ResolveRole("regular@company.com", isEmailVerified: true, UserRoles.User));
+    }
+
+    [Fact]
+    public void Listed_email_is_not_admin_until_it_is_verified()
+    {
+        var opts = new AuthOptions { AdminEmails = ["ops@company.com"] };
+
+        Assert.Equal(UserRoles.User, opts.ResolveRole("ops@company.com", isEmailVerified: false));
+        Assert.Equal(UserRoles.User, opts.ResolveRole("ops@company.com", isEmailVerified: false, UserRoles.User));
     }
 }

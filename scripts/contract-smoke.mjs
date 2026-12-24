@@ -11,11 +11,16 @@
 //   node scripts/contract-smoke.mjs run http://localhost:8081 out-spring.json
 //   node scripts/contract-smoke.mjs compare out-dotnet.json out-spring.json
 //
+// `run … --extended` §8'deki genişletilmiş uçları da dener (2FA, kupon, varyant, fatura, refresh, hesap silme).
+// Bu uçları uygulamayan backend'de bayraksız çalıştırın.
+//
 // Gereken seed: admin@example.com / admin123 (Admin) ve en az bir aktif, stoklu ürün.
 
+import { createHmac } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
-const [, , mode, ...args] = process.argv;
+const extended = process.argv.includes("--extended");
+const [mode, ...args] = process.argv.slice(2).filter((a) => a !== "--extended");
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
 function shapeOf(v) {
@@ -67,6 +72,16 @@ function decodeJwt(token) {
   } catch {
     return {};
   }
+}
+
+// RFC 6238 TOTP (SHA-1, 30 sn, 6 hane)
+function totp(secret) {
+  const bits = [...secret.replace(/=+$/, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const hash = createHmac("sha1", key).update(counter).digest();
+  return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
 }
 
 async function run(base, outFile) {
@@ -603,12 +618,108 @@ async function run(base, outFile) {
     if (reviewId) await call("admin.review.delete", "DELETE", `/api/review/${reviewId}`, { token: admin });
   }
 
+  if (extended) await runExtended();
+
   await call("auth.logout", "POST", "/api/auth/logout", { token });
 
   writeFileSync(outFile, JSON.stringify({ base, results }, null, 2));
   const failed = results.filter((r) => r.problems?.length);
   console.log(`\n${results.length} kontrol, ${failed.length} sözleşme ihlali. Çıktı: ${outFile}`);
   process.exitCode = failed.length ? 1 : 0;
+
+  // ---- §8 genişletilmiş uçlar: kendi kullanıcısı ve kendi ürünüyle çalışır, sonunda ikisini de siler
+  async function runExtended() {
+    const extEmail = `extended.${stamp}@example.com`;
+    const reg = await call("ext.register", "POST", "/api/auth/register", {
+      body: { email: extEmail, password, firstName: "Genişletilmiş", lastName: "Test" },
+      expect: 201,
+    });
+    const refreshed = await call("ext.refresh", "POST", "/api/auth/refresh", { body: { refreshToken: reg?.data?.refreshToken } });
+    const user = refreshed?.data?.token;
+    await call("ext.refresh.reused", "POST", "/api/auth/refresh", { body: { refreshToken: "yok" }, expect: 401 });
+    await call("ext.forgotPassword.known", "POST", "/api/auth/forgot-password", { body: { email: extEmail } });
+    await call("ext.forgotPassword.unknown", "POST", "/api/auth/forgot-password", { body: { email: `yok.${extEmail}` } });
+    await call("ext.resetPassword.badToken", "POST", "/api/auth/reset-password", {
+      body: { email: extEmail, token: "gecersiz", newPassword: password },
+      expect: 400,
+    });
+    await call("ext.requestVerification", "POST", "/api/auth/request-email-verification", { token: user });
+    await call("ext.verifyEmail.badToken", "POST", "/api/auth/verify-email", { body: { email: extEmail, token: "gecersiz" }, expect: 400 });
+    await call("ext.user.me", "GET", "/api/user/me", { token: user });
+
+    // Varyantlı ürün ve kupon
+    const firstCategory = (await call("ext.category.list", "GET", "/api/category"))?.data?.[0]?.id;
+    const product = await call("ext.product.create", "POST", "/api/product", {
+      token: admin,
+      body: { productName: `Varyantlı ${stamp}`, unitPrice: 100, unitInStock: 5, quantityPerUnit: "1 adet", categoryId: firstCategory, discount: 0, isActive: true },
+      expect: 201,
+    });
+    const productId = product?.data?.id;
+    const variant = await call("ext.variant.create", "POST", `/api/product/${productId}/variants`, {
+      token: admin,
+      body: { sku: `SKU-${stamp}`, variantName: "Kırmızı / L", priceOverride: 200, stockQuantity: 3 },
+      expect: 201,
+    });
+    const variantId = variant?.data?.id;
+    await call("ext.variant.list", "GET", `/api/product/${productId}/variants`);
+    const coupon = await call("ext.coupon.create", "POST", "/api/coupon", {
+      token: admin,
+      body: {
+        code: `EXT${stamp}`,
+        discountType: "FixedAmount",
+        discountValue: 50,
+        maxUsagePerUser: 1,
+        startDate: new Date(stamp - 3600_000).toISOString(),
+        endDate: new Date(stamp + 86400_000).toISOString(),
+      },
+      expect: 201,
+    });
+    const couponCode = coupon?.data?.code;
+    await call("ext.coupon.create.forbidden", "POST", "/api/coupon", { token: user, body: {}, expect: [400, 403] });
+    await call("ext.coupon.validate", "POST", "/api/coupon/validate", { token: user, body: { code: couponCode, orderSubtotal: 400 } });
+
+    // Varyantla satın alma, fatura, iptal
+    const cart = await call("ext.cart.addVariant", "POST", "/api/cart/add", { token: user, body: { productId, variantId, quantity: 2 } });
+    const line = cart?.data?.items?.[0];
+    check("ext.cart.variantLine", line?.variantId === variantId && line?.unitPrice === 200, `satır=${JSON.stringify(line)}`);
+    await call("ext.cart.addVariant.unknown", "POST", "/api/cart/add", { token: user, body: { productId, variantId: 987654321, quantity: 1 }, expect: 400 });
+    const address = await call("ext.address", "POST", "/api/address", {
+      token: user,
+      body: { title: "Ev", fullAddress: "Sokak 1", city: "İstanbul", district: "Kadıköy", postalCode: "34000" },
+      expect: 201,
+    });
+    const card = await call("ext.card", "POST", "/api/paymentmethod", {
+      token: user,
+      body: { type: "Card", cardHolderName: "Test", cardNumber: "4111111111111111", expiryMonth: 12, expiryYear: new Date().getFullYear() + 3 },
+      expect: 201,
+    });
+    const orderBody = { shippingAddressId: address?.data?.id, paymentMethodId: card?.data?.id, couponCode, items: [{ productId, variantId, quantity: 2 }] };
+    const order = await call("ext.order.create", "POST", "/api/order", { token: user, body: orderBody, expect: 201 });
+    const stockOf = async (name) => (await call(name, "GET", `/api/product/${productId}/variants`))?.data?.find((v) => v.id === variantId)?.stockQuantity;
+    const afterOrder = await stockOf("ext.variant.stockAfterOrder");
+    check("ext.variant.stockReserved", afterOrder === 1, `stok=${afterOrder}`);
+    await call("ext.order.couponLimit", "POST", "/api/order", { token: user, body: { ...orderBody, items: [{ productId, variantId, quantity: 1 }] }, expect: 400 });
+    const invoice = await call("ext.order.invoice", "GET", `/api/order/${order?.data?.id}/invoice`, { token: user });
+    check("ext.invoice.discount", invoice?.data?.discountAmount === 50, `indirim=${invoice?.data?.discountAmount}`);
+    await call("ext.order.cancel", "PUT", `/api/order/${order?.data?.id}/cancel`, { token: user, body: { reason: "test" } });
+    const afterCancel = await stockOf("ext.variant.stockAfterCancel");
+    check("ext.variant.stockRestored", afterCancel === 3, `stok=${afterCancel}`);
+
+    // 2FA
+    await call("ext.2fa.enableWithoutSetup", "POST", "/api/security/enable-2fa", { token: user, body: { password, verificationCode: "000000" }, expect: 400 });
+    const setup = (await call("ext.2fa.setup", "POST", "/api/security/2fa/setup", { token: user, body: { password } }))?.data;
+    await call("ext.2fa.enable", "POST", "/api/security/enable-2fa", { token: user, body: { password, verificationCode: totp(setup?.secret ?? "") } });
+    await call("ext.2fa.loginWithoutCode", "POST", "/api/auth/login", { body: { email: extEmail, password }, expect: 401 });
+    const recovery = setup?.recoveryCodes?.[0];
+    await call("ext.2fa.loginWithRecovery", "POST", "/api/auth/login", { body: { email: extEmail, password, twoFactorCode: recovery } });
+    await call("ext.2fa.recoveryIsSingleUse", "POST", "/api/auth/login", { body: { email: extEmail, password, twoFactorCode: recovery }, expect: 401 });
+    await call("ext.2fa.disable", "POST", "/api/security/disable-2fa", { token: user, body: { password, verificationCode: totp(setup?.secret ?? "") } });
+
+    await call("ext.user.delete", "DELETE", "/api/user/me", { token: user, body: { password } });
+    await call("ext.user.deleted", "POST", "/api/auth/login", { body: { email: extEmail, password }, expect: 401 });
+    await call("ext.coupon.delete", "DELETE", `/api/coupon/${coupon?.data?.id}`, { token: admin });
+    await call("ext.product.delete", "DELETE", `/api/product/${productId}`, { token: admin });
+  }
 }
 
 function diffShapes(a, b, path, out) {
@@ -665,6 +776,6 @@ function compare(fileA, fileB) {
 if (mode === "run" && args[0]) await run(args[0], args[1] ?? "contract-result.json");
 else if (mode === "compare" && args.length === 2) compare(args[0], args[1]);
 else {
-  console.log("Kullanım:\n  node contract-smoke.mjs run <baseUrl> [out.json]\n  node contract-smoke.mjs compare <a.json> <b.json>");
+  console.log("Kullanım:\n  node contract-smoke.mjs run <baseUrl> [out.json] [--extended]\n  node contract-smoke.mjs compare <a.json> <b.json>");
   process.exitCode = 2;
 }

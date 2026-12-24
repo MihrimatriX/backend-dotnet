@@ -9,7 +9,7 @@ const [, , backend, base, outDir, compareFile] = process.argv;
 mkdirSync(outDir, { recursive: true });
 
 const theme = backend === "dotnet"
-  ? { name: ".NET 9", accent: "#512bd4", soft: "#ede9fe" }
+  ? { name: ".NET 10", accent: "#512bd4", soft: "#ede9fe" }
   : { name: "Spring Boot 3.4", accent: "#3f8f29", soft: "#e8f5e2" };
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

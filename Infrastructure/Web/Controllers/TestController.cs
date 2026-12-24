@@ -29,7 +29,7 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
                 message = "Hello from .NET Core!",
                 status = "success",
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                framework = ".NET 9.0",
+                framework = $".NET {Environment.Version.ToString(2)}",
                 version = "1.0.0",
                 backend = BackendId
             });
@@ -61,7 +61,7 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
             {
                 service = ServiceName,
                 version = "1.0.0",
-                framework = ".NET 9.0",
+                framework = $".NET {Environment.Version.ToString(2)}",
                 environment = _env.EnvironmentName,
                 timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 uptime = Environment.TickCount64,

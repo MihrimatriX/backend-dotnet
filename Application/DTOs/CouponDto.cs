@@ -12,6 +12,7 @@ public class CouponDto
     public decimal? MinimumOrderAmount { get; set; }
     public decimal? MaxDiscountAmount { get; set; }
     public int? MaxUsageCount { get; set; }
+    public int? MaxUsagePerUser { get; set; }
     public int CurrentUsageCount { get; set; }
     public DateTime StartDate { get; set; }
     public DateTime EndDate { get; set; }
@@ -45,6 +46,10 @@ public class CreateCouponDto
     [Range(1, int.MaxValue)]
     public int? MaxUsageCount { get; set; }
 
+    /// <summary>Kişi başı kullanım sınırı; boşsa sınırsız.</summary>
+    [Range(1, int.MaxValue)]
+    public int? MaxUsagePerUser { get; set; }
+
     [Required]
     public DateTime? StartDate { get; set; }
 
@@ -74,6 +79,10 @@ public class UpdateCouponDto
 
     [Range(1, int.MaxValue)]
     public int? MaxUsageCount { get; set; }
+
+    /// <summary>Kişi başı kullanım sınırı; boşsa sınırsız.</summary>
+    [Range(1, int.MaxValue)]
+    public int? MaxUsagePerUser { get; set; }
 
     [Required]
     public DateTime? StartDate { get; set; }

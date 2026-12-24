@@ -1,6 +1,9 @@
+using System.Text.Json;
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Application.Options;
+using EcommerceBackend.Application.Security;
+using EcommerceBackend.Application.Serialization;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -54,7 +57,11 @@ public sealed class UserService : IUserService
         return BaseResponseDto<UserDto>.SuccessResult("User profile updated successfully", ToDto(user, lastLoginAt));
     }
 
-    /// <summary>KVKK/GDPR: şifre doğrulamasıyla hesabı pasife alır, kişisel iletişim alanlarını temizler ve tüm oturumları iptal eder.</summary>
+    /// <summary>
+    /// KVKK/GDPR: şifre doğrulamasıyla hesabı kalıcı olarak anonimleştirir. Ad, e-posta, adresler, kayıtlı kartlar, giriş
+    /// geçmişi, bildirimler, favoriler, sepet ve ayarlar silinir. Siparişler ve fatura alıcı/adres kopyaları yasal saklama
+    /// yükümlülüğü nedeniyle kalır; yorum ve destek mesajları anonim adla görünür.
+    /// </summary>
     public async Task<BaseResponseDto<string>> DeleteAccountAsync(int userId, DeleteAccountDto dto)
     {
         var user = await _context.Users.FirstOrDefaultAsync(u => u.Id == userId && u.IsActive);
@@ -64,8 +71,63 @@ public sealed class UserService : IUserService
         if (!AuthService.VerifyPassword(dto.Password, user.Password))
             return BaseResponseDto<string>.Fail("Password is incorrect", ErrorCodes.InvalidPassword);
 
+        await _context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await PreserveInvoiceDataAsync(user);
+            AnonymizeUser(user);
+            // Değişiklikler commit'e kadar "kaydedildi" sayılmaz: geri alınan deneme tekrarlanırsa yeniden yazılmaları gerekir.
+            await _context.SaveChangesAsync(acceptAllChangesOnSuccess: false);
+            await ErasePersonalRecordsAsync(userId);
+            await transaction.CommitAsync();
+        });
+        _context.ChangeTracker.AcceptAllChanges();
+
+        return BaseResponseDto<string>.SuccessResult("Account deactivated successfully", "Account deactivated successfully");
+    }
+
+    /// <summary>Snapshot'tan önceki siparişlerde alıcı ve adres yalnızca silinecek kayıtlarda durur; önce siparişe kopyalanır.</summary>
+    private async Task PreserveInvoiceDataAsync(User user)
+    {
+        var orders = await _context.Orders
+            .Where(o => o.UserId == user.Id
+                && (o.BuyerNameSnapshot == null
+                    || (o.ShippingAddressSnapshotJson == null && o.ShippingAddressId != null)
+                    || (o.BillingAddressSnapshotJson == null && o.BillingAddressId != null)))
+            .ToListAsync();
+        if (orders.Count == 0)
+            return;
+
+        var addresses = await _context.Addresses
+            .AsNoTracking()
+            .Where(a => a.UserId == user.Id)
+            .ToDictionaryAsync(a => a.Id);
+
+        foreach (var order in orders)
+        {
+            order.BuyerNameSnapshot ??= $"{user.FirstName} {user.LastName}".Trim();
+            order.BuyerEmailSnapshot ??= user.Email;
+            order.ShippingAddressSnapshotJson ??= Serialize(order.ShippingAddressId);
+            order.BillingAddressSnapshotJson ??= Serialize(order.BillingAddressId);
+        }
+
+        string? Serialize(int? addressId) =>
+            addressId is { } id && addresses.TryGetValue(id, out var address)
+                ? JsonSerializer.Serialize(AddressService.ToDto(address), ApiJson.Options)
+                : null;
+    }
+
+    private static void AnonymizeUser(User user)
+    {
         var now = DateTime.UtcNow;
         user.IsActive = false;
+        // .invalid (RFC 2606) hiçbir zaman teslim edilemez; asıl e-posta yeni kayıt için serbest kalır.
+        user.Email = $"deleted-{user.Id}@deleted.invalid";
+        user.IsEmailVerified = false;
+        user.FirstName = "Silinmiş";
+        user.LastName = "Kullanıcı";
+        user.Password = AuthService.HashPassword(SecurityTokenHasher.GenerateOpaqueToken());
+        user.Role = UserRoles.User;
         user.PhoneNumber = null;
         user.Address = null;
         user.City = null;
@@ -75,11 +137,43 @@ public sealed class UserService : IUserService
         user.TokensRevokedAt = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
         user.RevokeExceptJti = null;
         user.UpdatedAt = now;
+    }
 
-        await RevokeAllRefreshTokensAsync(userId, now);
-        await _context.SaveChangesAsync();
+    private async Task ErasePersonalRecordsAsync(int userId)
+    {
+        const string erased = "-";
+        var now = DateTime.UtcNow;
 
-        return BaseResponseDto<string>.SuccessResult("Account deactivated successfully", "Account deactivated successfully");
+        // Siparişler bu satırlara yabancı anahtarla bağlı olduğundan silinmez, içleri boşaltılır.
+        await _context.Addresses.Where(a => a.UserId == userId).ExecuteUpdateAsync(s => s
+            .SetProperty(a => a.Title, erased)
+            .SetProperty(a => a.FullAddress, erased)
+            .SetProperty(a => a.City, erased)
+            .SetProperty(a => a.District, erased)
+            .SetProperty(a => a.PostalCode, erased)
+            .SetProperty(a => a.PhoneNumber, (string?)null)
+            .SetProperty(a => a.IsDefault, false)
+            .SetProperty(a => a.IsActive, false)
+            .SetProperty(a => a.UpdatedAt, now));
+        await _context.PaymentMethods.Where(p => p.UserId == userId).ExecuteUpdateAsync(s => s
+            .SetProperty(p => p.CardHolderName, erased)
+            .SetProperty(p => p.CardNumber, erased)
+            .SetProperty(p => p.BankName, (string?)null)
+            .SetProperty(p => p.AccountNumber, (string?)null)
+            .SetProperty(p => p.AccountHolderName, (string?)null)
+            .SetProperty(p => p.IsDefault, false)
+            .SetProperty(p => p.IsActive, false)
+            .SetProperty(p => p.UpdatedAt, now));
+
+        await _context.CartItems.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.Favorites.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.Notifications.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.LoginHistories.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.RefreshTokens.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.UserSecurityTokens.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.UserSettings.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.PrivacySettings.Where(x => x.UserId == userId).ExecuteDeleteAsync();
+        await _context.SecuritySettings.Where(x => x.UserId == userId).ExecuteDeleteAsync();
     }
 
     public async Task<BaseResponseDto<PagedResultDto<UserDto>>> GetUsersAdminAsync(
@@ -232,7 +326,7 @@ public sealed class UserService : IUserService
         Address = u.Address,
         City = u.City,
         PostalCode = u.PostalCode,
-        Role = _authOptions.ResolveRole(AuthService.NormalizeEmail(u.Email), u.Role),
+        Role = _authOptions.ResolveRole(AuthService.NormalizeEmail(u.Email), u.IsEmailVerified, u.Role),
         IsEmailVerified = u.IsEmailVerified,
         TwoFactorEnabled = u.TwoFactorEnabled,
         IsActive = u.IsActive,

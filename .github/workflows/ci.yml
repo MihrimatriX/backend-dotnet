@@ -35,4 +35,4 @@ jobs:
         run: |
           dotnet run --project EcommerceBackend.csproj -c Release --no-build --no-launch-profile > /tmp/app.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://localhost:5000/health && break; sleep 2; done
-          node scripts/contract-smoke.mjs run http://localhost:5000 /tmp/out-dotnet.json || { tail -50 /tmp/app.log; exit 1; }
+          node scripts/contract-smoke.mjs run http://localhost:5000 /tmp/out-dotnet.json --extended || { tail -50 /tmp/app.log; exit 1; }

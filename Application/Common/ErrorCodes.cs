@@ -42,6 +42,10 @@ public static class ErrorCodes
     public const string TwoFactorRequired = "TWO_FACTOR_REQUIRED";
     public const string InvalidTwoFactorCode = "INVALID_TWO_FACTOR_CODE";
     public const string TwoFactorNotConfigured = "TWO_FACTOR_NOT_CONFIGURED";
+    public const string TwoFactorAlreadyEnabled = "TWO_FACTOR_ALREADY_ENABLED";
+    public const string TwoFactorEnforced = "TWO_FACTOR_ENFORCED";
+    public const string EmailNotVerified = "EMAIL_NOT_VERIFIED";
+    public const string EmailUnavailable = "EMAIL_UNAVAILABLE";
     public const string CannotModifySelf = "CANNOT_MODIFY_SELF";
     public const string InvalidRole = "INVALID_ROLE";
 
@@ -72,6 +76,7 @@ public static class ErrorCodes
     public const string CouponInvalid = "COUPON_INVALID";
     public const string CouponExpired = "COUPON_EXPIRED";
     public const string CouponUsageLimitReached = "COUPON_USAGE_LIMIT_REACHED";
+    public const string CouponUserLimitReached = "COUPON_USER_LIMIT_REACHED";
     public const string CouponMinOrderNotMet = "COUPON_MIN_ORDER_NOT_MET";
 
     // Sipariş

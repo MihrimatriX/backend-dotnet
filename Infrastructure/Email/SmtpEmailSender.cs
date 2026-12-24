@@ -7,18 +7,23 @@ using Microsoft.Extensions.Options;
 namespace EcommerceBackend.Infrastructure.Email;
 
 /// <summary>
-/// SMTP yapılandırılmışsa gerçek e-posta gönderir; geliştirme/test ortamında yapılandırılmamışsa loga kaydeder.
+/// SMTP yapılandırılmışsa gerçek e-posta gönderir; yapılandırılmamışsa loga kaydeder. İçerik (doğrulama/sıfırlama kodu)
+/// yalnızca Development ortamında loglanır.
 /// </summary>
 public sealed class SmtpEmailSender : IEmailSender
 {
     private readonly IOptionsMonitor<EmailOptions> _options;
+    private readonly IHostEnvironment _env;
     private readonly ILogger<SmtpEmailSender> _logger;
 
-    public SmtpEmailSender(IOptionsMonitor<EmailOptions> options, ILogger<SmtpEmailSender> logger)
+    public SmtpEmailSender(IOptionsMonitor<EmailOptions> options, IHostEnvironment env, ILogger<SmtpEmailSender> logger)
     {
         _options = options;
+        _env = env;
         _logger = logger;
     }
+
+    public bool CanDeliver => !_env.IsProduction() || !string.IsNullOrWhiteSpace(_options.CurrentValue.SmtpHost);
 
     public async Task SendAsync(string toEmail, string subject, string body, CancellationToken ct = default)
     {
@@ -29,6 +34,8 @@ public sealed class SmtpEmailSender : IEmailSender
                 "Transactional email (log-only, Email:SmtpHost not configured) To={To} Subject={Subject}",
                 toEmail,
                 subject);
+            if (_env.IsDevelopment())
+                _logger.LogInformation("E-posta içeriği (yalnızca Development): {Body}", body);
             return;
         }
 

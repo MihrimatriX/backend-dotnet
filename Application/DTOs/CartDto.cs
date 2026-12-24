@@ -18,7 +18,10 @@ namespace EcommerceBackend.Application.DTOs
     public class CartItemDto
     {
         public int ProductId { get; set; }
+        public int? VariantId { get; set; }
         public string ProductName { get; set; } = string.Empty;
+        public string? VariantName { get; set; }
+        public string? Sku { get; set; }
         public string? ProductImageUrl { get; set; }
         public decimal UnitPrice { get; set; }
         public int Quantity { get; set; }
@@ -32,6 +35,9 @@ namespace EcommerceBackend.Application.DTOs
         [Required(ErrorMessage = "Product ID is required")]
         public int ProductId { get; set; }
 
+        /// <summary>Boşsa ürünün kendisi eklenir.</summary>
+        public int? VariantId { get; set; }
+
         [Required(ErrorMessage = "Quantity is required")]
         public int Quantity { get; set; }
     }
@@ -41,6 +47,9 @@ namespace EcommerceBackend.Application.DTOs
     {
         [Required(ErrorMessage = "Product ID is required")]
         public int ProductId { get; set; }
+
+        /// <summary>Boşsa ürünün varyantsız satırı güncellenir.</summary>
+        public int? VariantId { get; set; }
 
         [Required(ErrorMessage = "Quantity is required")]
         public int Quantity { get; set; }

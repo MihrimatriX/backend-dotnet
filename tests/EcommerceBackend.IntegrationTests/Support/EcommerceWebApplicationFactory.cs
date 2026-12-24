@@ -11,6 +11,10 @@ namespace EcommerceBackend.IntegrationTests.Support;
 /// </summary>
 public sealed class EcommerceWebApplicationFactory : WebApplicationFactory<Program>
 {
+    /// <summary><c>Auth:AdminEmails</c> listesinde olup henüz kaydolmamış adresler.</summary>
+    public const string UnclaimedAdminEmail = "future-admin@corp.example";
+    public const string SecondUnclaimedAdminEmail = "second-admin@corp.example";
+
     private readonly string _postgresConnectionString;
     private readonly string _redisConnectionString;
     private readonly string _rabbitHost;
@@ -51,6 +55,9 @@ public sealed class EcommerceWebApplicationFactory : WebApplicationFactory<Progr
         builder.UseSetting("RabbitMq:Password", "ecommerce_test");
         builder.UseSetting("Checkout:SimulatedPaymentDeclinePercent", "0");
         builder.UseSetting("Checkout:DemoFulfillmentEnabled", "true");
+        // 0 ve 1 appsettings.Integration.json'daki demo yöneticileridir.
+        builder.UseSetting("Auth:AdminEmails:2", UnclaimedAdminEmail);
+        builder.UseSetting("Auth:AdminEmails:3", SecondUnclaimedAdminEmail);
         builder.UseSetting("Jwt:Key", "integration-test-secret-key-at-least-32-chars-long!!");
         builder.UseSetting("Jwt:Issuer", "EcommerceBackend");
         builder.UseSetting("Jwt:Audience", "EcommerceUsers");

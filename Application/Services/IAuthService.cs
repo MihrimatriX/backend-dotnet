@@ -12,5 +12,8 @@ namespace EcommerceBackend.Application.Services
         Task<BaseResponseDto<string>> ResetPasswordAsync(ResetPasswordRequestDto request);
         Task<BaseResponseDto<string>> RequestEmailVerificationAsync(int userId);
         Task<BaseResponseDto<string>> VerifyEmailAsync(VerifyEmailRequestDto request);
+
+        /// <summary>Kullanıcının güncel e-postasına doğrulama kodu gönderir (arka planda; hata fırlatmaz).</summary>
+        Task SendEmailVerificationAsync(Domain.Entities.User user);
     }
 }

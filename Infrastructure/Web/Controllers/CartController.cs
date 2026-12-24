@@ -22,15 +22,15 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
 
         [HttpPost("add")]
         public async Task<ActionResult<BaseResponseDto<CartDto>>> AddToCart([FromBody] AddToCartDto request) =>
-            Respond(await _cartService.AddToCartAsync(CurrentUserId, request.ProductId, request.Quantity));
+            Respond(await _cartService.AddToCartAsync(CurrentUserId, request.ProductId, request.VariantId, request.Quantity));
 
         [HttpPut("update")]
         public async Task<ActionResult<BaseResponseDto<CartDto>>> UpdateCartItem([FromBody] UpdateCartItemDto request) =>
-            Respond(await _cartService.UpdateCartItemAsync(CurrentUserId, request.ProductId, request.Quantity));
+            Respond(await _cartService.UpdateCartItemAsync(CurrentUserId, request.ProductId, request.VariantId, request.Quantity));
 
         [HttpDelete("remove/{productId}")]
-        public async Task<ActionResult<BaseResponseDto<bool>>> RemoveFromCart(int productId) =>
-            Respond(await _cartService.RemoveFromCartAsync(CurrentUserId, productId));
+        public async Task<ActionResult<BaseResponseDto<bool>>> RemoveFromCart(int productId, [FromQuery] int? variantId = null) =>
+            Respond(await _cartService.RemoveFromCartAsync(CurrentUserId, productId, variantId));
 
         [HttpDelete("clear")]
         public async Task<ActionResult<BaseResponseDto<bool>>> ClearCart() =>

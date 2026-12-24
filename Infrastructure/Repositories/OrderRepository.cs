@@ -19,6 +19,8 @@ namespace EcommerceBackend.Infrastructure.Repositories
                 .Include(o => o.User)
                 .Include(o => o.OrderItems)
                     .ThenInclude(oi => oi.Product)
+                .Include(o => o.OrderItems)
+                    .ThenInclude(oi => oi.ProductVariant)
                 .Include(o => o.PaymentMethod)
                 .AsSplitQuery();
 

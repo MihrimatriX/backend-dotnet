@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EcommerceBackend.Application.IntegrationEvents;
+using EcommerceBackend.Application.Options;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using MassTransit;
@@ -103,36 +104,46 @@ public sealed class OutboxProcessor(
     }
 
     /// <summary>
-    /// İşlenmiş eski outbox kayıtlarını ve süresi dolmuş iptal token'larını temizler.
+    /// İşlenmiş eski outbox kayıtlarını, süresi dolmuş token'ları, kullanılmış/iptal edilmiş güvenlik kodlarını ve
+    /// saklama süresini aşan giriş geçmişini siler.
     /// </summary>
-    public async Task<int> CleanupExpiredRecordsAsync(TimeSpan outboxRetention, CancellationToken ct)
+    public async Task<int> CleanupExpiredRecordsAsync(DataRetentionOptions retention, CancellationToken ct)
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
         var now = DateTime.UtcNow;
-        var outboxCutoff = now - outboxRetention;
+        var outboxCutoff = now.AddDays(-retention.ProcessedOutboxDays);
 
-        var oldOutbox = await db.OutboxMessages
+        var total = await db.OutboxMessages
             .Where(m => m.ProcessedAtUtc != null && m.ProcessedAtUtc < outboxCutoff)
-            .Take(500)
-            .ToListAsync(ct)
+            .ExecuteDeleteAsync(ct)
             .ConfigureAwait(false);
 
-        var expiredRevoked = await db.RevokedTokens
+        total += await db.RevokedTokens
             .Where(rt => rt.ExpiresAtUtc < now)
-            .Take(500)
-            .ToListAsync(ct)
+            .ExecuteDeleteAsync(ct)
             .ConfigureAwait(false);
 
-        if (oldOutbox.Count > 0)
-            db.OutboxMessages.RemoveRange(oldOutbox);
-        if (expiredRevoked.Count > 0)
-            db.RevokedTokens.RemoveRange(expiredRevoked);
+        // Döndürülmüş ama süresi dolmamış refresh token'lar yeniden kullanım tespiti için kalır.
+        total += await db.RefreshTokens
+            .Where(rt => rt.ExpiresAtUtc < now)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
 
-        var total = oldOutbox.Count + expiredRevoked.Count;
-        if (total > 0)
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        total += await db.UserSecurityTokens
+            .Where(t => t.ExpiresAtUtc < now || t.UsedAtUtc != null || !t.IsActive)
+            .ExecuteDeleteAsync(ct)
+            .ConfigureAwait(false);
+
+        if (retention.LoginHistoryDays > 0)
+        {
+            var loginCutoff = now.AddDays(-retention.LoginHistoryDays);
+            total += await db.LoginHistories
+                .Where(h => h.LoginAt < loginCutoff)
+                .ExecuteDeleteAsync(ct)
+                .ConfigureAwait(false);
+        }
 
         return total;
     }

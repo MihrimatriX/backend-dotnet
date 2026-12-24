@@ -15,5 +15,8 @@ scrape_configs:
     static_configs:
       - targets: ['dotnet-backend:5000']
     metrics_path: '/actuator/prometheus'
+    # Üretimde uç kimlik ister: API'ye Metrics__ScrapeToken verin, aynı değeri bu dosyaya yazıp bağlayın.
+    # authorization:
+    #   credentials_file: /etc/prometheus/scrape-token
     scrape_interval: 5s
     scrape_timeout: 5s

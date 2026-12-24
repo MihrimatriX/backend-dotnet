@@ -11,6 +11,7 @@ namespace EcommerceBackend.Application.Services
         Task<BaseResponseDto<TwoFactorSetupDto>> SetupTwoFactorAsync(int userId, EnableTwoFactorDto dto);
         Task<BaseResponseDto<string>> EnableTwoFactorAsync(int userId, EnableTwoFactorDto enableTwoFactorDto);
         Task<BaseResponseDto<string>> DisableTwoFactorAsync(int userId, DisableTwoFactorDto disableTwoFactorDto);
+        Task<BaseResponseDto<RecoveryCodesDto>> RegenerateRecoveryCodesAsync(int userId, RegenerateRecoveryCodesDto dto);
         Task<BaseResponseDto<List<LoginHistoryDto>>> GetLoginHistoryAsync(int userId, int pageNumber = 1, int pageSize = 10);
         Task<BaseResponseDto<SecuritySettingsDto>> GetSecuritySettingsAsync(int userId);
         Task<BaseResponseDto<SecuritySettingsDto>> UpdateSecuritySettingsAsync(int userId, SecuritySettingsDto securitySettingsDto);

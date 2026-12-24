@@ -24,6 +24,9 @@ public class Coupon : BaseEntity
 
     public int? MaxUsageCount { get; set; }
 
+    /// <summary>Bir kullanıcının iptal edilmemiş siparişlerde en fazla kullanım sayısı; null = sınırsız.</summary>
+    public int? MaxUsagePerUser { get; set; }
+
     /// <summary>İyimser eşzamanlılık belirteci: eşzamanlı kupon kullanım sınırını korur.</summary>
     public int CurrentUsageCount { get; set; } = 0;
 
