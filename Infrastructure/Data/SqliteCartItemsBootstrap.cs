@@ -25,13 +25,6 @@ public static class SqliteCartItemsBootstrap
             """,
             cancellationToken: ct);
 
-        await db.Database.ExecuteSqlRawAsync(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS IX_cart_items_user_id_product_id
-            ON cart_items (user_id, product_id);
-            """,
-            cancellationToken: ct);
-
         // ContractAlignment migration'ının SQLite karşılığı: eski dosyalara eksik kolon ve tabloları ekler.
         await AddColumnIfMissingAsync(db, "users", "tokens_revoked_at", ct);
         await AddColumnIfMissingAsync(db, "users", "revoke_except_jti", ct);
@@ -202,6 +195,27 @@ public static class SqliteCartItemsBootstrap
                 created_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP),
                 updated_at TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP)
             );
+            """,
+            cancellationToken: ct);
+
+        // Varyant satışı, kişi başı kupon sınırı ve fatura alıcısı
+        const string variantReference = "INTEGER NULL REFERENCES product_variants (id) ON DELETE RESTRICT";
+        await AddColumnIfMissingAsync(db, "cart_items", "product_variant_id", variantReference, ct);
+        await AddColumnIfMissingAsync(db, "order_items", "product_variant_id", variantReference, ct);
+        await AddColumnIfMissingAsync(db, "order_items", "variant_name_snapshot", ct);
+        await AddColumnIfMissingAsync(db, "order_items", "variant_sku_snapshot", ct);
+        await AddColumnIfMissingAsync(db, "orders", "buyer_name_snapshot", ct);
+        await AddColumnIfMissingAsync(db, "orders", "buyer_email_snapshot", ct);
+        await AddColumnIfMissingAsync(db, "coupons", "max_usage_per_user", "INTEGER NULL", ct);
+
+        // Eski dosyalarda indeks filtresizdir (aynı ürünün ikinci varyantını engeller); aynı adla yeniden kurulur.
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            DROP INDEX IF EXISTS IX_cart_items_user_id_product_id;
+            CREATE UNIQUE INDEX IX_cart_items_user_id_product_id
+            ON cart_items (user_id, product_id) WHERE product_variant_id IS NULL;
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_cart_items_user_id_product_id_product_variant_id
+            ON cart_items (user_id, product_id, product_variant_id) WHERE product_variant_id IS NOT NULL;
             """,
             cancellationToken: ct);
     }

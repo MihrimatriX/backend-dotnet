@@ -4,31 +4,15 @@ using Microsoft.Extensions.Options;
 
 namespace EcommerceBackend.Application.Services;
 
-public interface ICheckoutPaymentSimulator
-{
-    /// <summary>Ödeme yetkilendirmesi (demo: son kullanma + isteğe bağlı simüle ret).</summary>
-    Task<PaymentAuthorizationResult> AuthorizeAsync(
-        PaymentMethod paymentMethod,
-        decimal amountTry,
-        CancellationToken ct = default);
-
-    /// <summary>Sipariş iptali veya iadesinde ödeme iadesi (refund).</summary>
-    Task<PaymentRefundResult> RefundAsync(
-        string? transactionId,
-        decimal amountTry,
-        CancellationToken ct = default);
-}
-
-public sealed record PaymentAuthorizationResult(bool Approved, string MessageTr, string? TransactionId = null);
-
-public sealed record PaymentRefundResult(bool Succeeded, string MessageTr, string? RefundId = null);
-
-public sealed class CheckoutPaymentSimulator : ICheckoutPaymentSimulator
+/// <summary>
+/// Demo ödeme: kartın son kullanma tarihini kontrol eder, isteğe bağlı oranda reddeder, para çekmez.
+/// </summary>
+public sealed class SimulatedPaymentGateway : IPaymentGateway
 {
     private readonly CheckoutOptions _options;
-    private readonly ILogger<CheckoutPaymentSimulator> _logger;
+    private readonly ILogger<SimulatedPaymentGateway> _logger;
 
-    public CheckoutPaymentSimulator(IOptions<CheckoutOptions> options, ILogger<CheckoutPaymentSimulator> logger)
+    public SimulatedPaymentGateway(IOptions<CheckoutOptions> options, ILogger<SimulatedPaymentGateway> logger)
     {
         _options = options.Value;
         _logger = logger;

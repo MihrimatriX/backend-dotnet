@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.RegularExpressions;
 using EcommerceBackend.Application.DTOs;
 using EcommerceBackend.Application.Security;
 using EcommerceBackend.IntegrationTests.Support;
@@ -117,11 +116,7 @@ public sealed class AuthSecurityIntegrationTests
         }, TestJson.Options);
         Assert.Equal(HttpStatusCode.OK, forgotRes.StatusCode);
 
-        var sent = _fixture.Factory.EmailCapture.GetEmailsFor(email).LastOrDefault();
-        Assert.NotNull(sent);
-        var match = Regex.Match(sent!.Body, @"kodunuz:\s*([A-Za-z0-9_-]+)");
-        Assert.True(match.Success, $"Reset token not found in email body: {sent.Body}");
-        var resetToken = match.Groups[1].Value;
+        var resetToken = (await _fixture.Factory.EmailCapture.WaitForAsync(email, InMemoryEmailCapture.PasswordResetSubject)).Code;
 
         var resetRes = await _client.PostAsJsonAsync("/api/auth/reset-password", new ResetPasswordRequestDto
         {
@@ -159,15 +154,13 @@ public sealed class AuthSecurityIntegrationTests
         var reqRes = await _client.SendAsync(req);
         Assert.Equal(HttpStatusCode.OK, reqRes.StatusCode);
 
-        var sent = _fixture.Factory.EmailCapture.GetEmailsFor(email).LastOrDefault();
-        Assert.NotNull(sent);
-        var match = Regex.Match(sent!.Body, @"kodunuz:\s*([A-Za-z0-9_-]+)");
-        Assert.True(match.Success, $"Verification token not found in email body: {sent.Body}");
+        // İlk kod kayıtta otomatik gönderilir; ikincisi istenince birincinin yerini alır.
+        var sent = await _fixture.Factory.EmailCapture.WaitForAsync(email, InMemoryEmailCapture.VerificationSubject, count: 2);
 
         var verifyRes = await _client.PostAsJsonAsync("/api/auth/verify-email", new VerifyEmailRequestDto
         {
             Email = email,
-            Token = match.Groups[1].Value
+            Token = sent.Code
         }, TestJson.Options);
         Assert.Equal(HttpStatusCode.OK, verifyRes.StatusCode);
 

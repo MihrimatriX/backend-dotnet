@@ -204,6 +204,10 @@ namespace EcommerceBackend.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("product_id");
 
+                    b.Property<int?>("ProductVariantId")
+                        .HasColumnType("integer")
+                        .HasColumnName("product_variant_id");
+
                     b.Property<int>("Quantity")
                         .HasColumnType("integer")
                         .HasColumnName("quantity");
@@ -222,8 +226,15 @@ namespace EcommerceBackend.Migrations
 
                     b.HasIndex("ProductId");
 
+                    b.HasIndex("ProductVariantId");
+
                     b.HasIndex("UserId", "ProductId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("product_variant_id IS NULL");
+
+                    b.HasIndex("UserId", "ProductId", "ProductVariantId")
+                        .IsUnique()
+                        .HasFilter("product_variant_id IS NOT NULL");
 
                     b.ToTable("cart_items", (string)null);
                 });
@@ -405,6 +416,10 @@ namespace EcommerceBackend.Migrations
                     b.Property<int?>("MaxUsageCount")
                         .HasColumnType("integer")
                         .HasColumnName("max_usage_count");
+
+                    b.Property<int?>("MaxUsagePerUser")
+                        .HasColumnType("integer")
+                        .HasColumnName("max_usage_per_user");
 
                     b.Property<decimal?>("MinimumOrderAmount")
                         .HasColumnType("decimal(12,2)")
@@ -740,6 +755,16 @@ namespace EcommerceBackend.Migrations
                         .HasColumnType("text")
                         .HasColumnName("billing_address_snapshot_json");
 
+                    b.Property<string>("BuyerEmailSnapshot")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("buyer_email_snapshot");
+
+                    b.Property<string>("BuyerNameSnapshot")
+                        .HasMaxLength(201)
+                        .HasColumnType("character varying(201)")
+                        .HasColumnName("buyer_name_snapshot");
+
                     b.Property<string>("CancelReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)")
@@ -940,6 +965,10 @@ namespace EcommerceBackend.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("product_name_snapshot");
 
+                    b.Property<int?>("ProductVariantId")
+                        .HasColumnType("integer")
+                        .HasColumnName("product_variant_id");
+
                     b.Property<int>("Quantity")
                         .HasColumnType("integer")
                         .HasColumnName("quantity");
@@ -954,11 +983,23 @@ namespace EcommerceBackend.Migrations
                         .HasColumnName("updated_at")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+                    b.Property<string>("VariantNameSnapshot")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
+                        .HasColumnName("variant_name_snapshot");
+
+                    b.Property<string>("VariantSkuSnapshot")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("variant_sku_snapshot");
+
                     b.HasKey("Id");
 
                     b.HasIndex("OrderId");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("ProductVariantId");
 
                     b.ToTable("order_items", (string)null);
                 });
@@ -1382,6 +1423,7 @@ namespace EcommerceBackend.Migrations
                         .HasColumnName("sku");
 
                     b.Property<int>("StockQuantity")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer")
                         .HasColumnName("stock_quantity");
 
@@ -2189,6 +2231,11 @@ namespace EcommerceBackend.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("EcommerceBackend.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany()
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("EcommerceBackend.Domain.Entities.User", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
@@ -2196,6 +2243,8 @@ namespace EcommerceBackend.Migrations
                         .IsRequired();
 
                     b.Navigation("Product");
+
+                    b.Navigation("ProductVariant");
 
                     b.Navigation("User");
                 });
@@ -2282,9 +2331,16 @@ namespace EcommerceBackend.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("EcommerceBackend.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany()
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Order");
 
                     b.Navigation("Product");
+
+                    b.Navigation("ProductVariant");
                 });
 
             modelBuilder.Entity("EcommerceBackend.Domain.Entities.PaymentMethod", b =>

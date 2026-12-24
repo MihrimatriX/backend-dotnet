@@ -1,5 +1,6 @@
 using EcommerceBackend.Application.Common;
 using EcommerceBackend.Application.DTOs;
+using EcommerceBackend.Application.Orders;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
@@ -78,6 +79,7 @@ public sealed class CouponService : ICouponService
             MinimumOrderAmount = dto.MinimumOrderAmount,
             MaxDiscountAmount = dto.MaxDiscountAmount,
             MaxUsageCount = dto.MaxUsageCount,
+            MaxUsagePerUser = dto.MaxUsagePerUser,
             CurrentUsageCount = 0,
             StartDate = dto.StartDate.Value,
             EndDate = dto.EndDate.Value,
@@ -108,6 +110,7 @@ public sealed class CouponService : ICouponService
         coupon.MinimumOrderAmount = dto.MinimumOrderAmount;
         coupon.MaxDiscountAmount = dto.MaxDiscountAmount;
         coupon.MaxUsageCount = dto.MaxUsageCount;
+        coupon.MaxUsagePerUser = dto.MaxUsagePerUser;
         coupon.StartDate = dto.StartDate.Value;
         coupon.EndDate = dto.EndDate.Value;
         if (dto.IsActive is { } active)
@@ -135,7 +138,7 @@ public sealed class CouponService : ICouponService
     public async Task<BaseResponseDto<CouponValidationResultDto>> ValidateCouponAsync(int userId, ValidateCouponRequestDto dto)
     {
         var subtotal = dto.OrderSubtotal ?? (await _cartService.GetCartAsync(userId)).Data?.TotalAmount ?? 0m;
-        var (coupon, discount, errorCode, errorMessage) = await EvaluateInternalAsync(dto.Code, subtotal, trackEntity: false);
+        var (coupon, discount, errorCode, errorMessage) = await EvaluateInternalAsync(userId, dto.Code, subtotal, trackEntity: false);
         if (coupon == null)
             return BaseResponseDto<CouponValidationResultDto>.Fail(errorMessage!, errorCode!);
 
@@ -153,17 +156,29 @@ public sealed class CouponService : ICouponService
     }
 
     public async Task<(Coupon? Coupon, decimal DiscountAmount, BaseResponseDto<OrderDto>? Error)> EvaluateForCheckoutAsync(
+        int userId,
         string code,
         decimal subtotal)
     {
-        var (coupon, discount, errorCode, errorMessage) = await EvaluateInternalAsync(code, subtotal, trackEntity: true);
+        var (coupon, discount, errorCode, errorMessage) = await EvaluateInternalAsync(userId, code, subtotal, trackEntity: true);
         if (coupon == null)
             return (null, 0m, BaseResponseDto<OrderDto>.Fail(errorMessage!, errorCode!));
 
         return (coupon, discount, null);
     }
 
+    public async Task ReleaseUsageAsync(string couponCode)
+    {
+        var coupon = await _context.Coupons.FirstOrDefaultAsync(c => c.Code == couponCode);
+        if (coupon is not { CurrentUsageCount: > 0 })
+            return;
+
+        coupon.CurrentUsageCount -= 1;
+        coupon.UpdatedAt = DateTime.UtcNow;
+    }
+
     private async Task<(Coupon? Coupon, decimal Discount, string? ErrorCode, string? ErrorMessage)> EvaluateInternalAsync(
+        int userId,
         string rawCode,
         decimal subtotal,
         bool trackEntity)
@@ -180,6 +195,15 @@ public sealed class CouponService : ICouponService
 
         if (coupon.MaxUsageCount is { } maxUsage && coupon.CurrentUsageCount >= maxUsage)
             return (null, 0m, ErrorCodes.CouponUsageLimitReached, "Bu kupon kodunun kullanım limiti dolmuş.");
+
+        // Kupon satırından sonra sayılır: aynı kullanıcının eşzamanlı iki siparişinde ikincisi ya bu sayımda görülür ya da
+        // CurrentUsageCount eşzamanlılık belirtecinde 409 alır.
+        if (coupon.MaxUsagePerUser is { } maxPerUser
+            && await _context.Orders.CountAsync(o =>
+                o.UserId == userId && o.CouponCode == coupon.Code && o.Status != OrderStatuses.Cancelled) >= maxPerUser)
+        {
+            return (null, 0m, ErrorCodes.CouponUserLimitReached, "Bu kupon kodunu kullanım hakkınız dolmuş.");
+        }
 
         if (coupon.MinimumOrderAmount is { } minAmount && subtotal < minAmount)
             return (null, 0m, ErrorCodes.CouponMinOrderNotMet, $"Bu kupon en az {minAmount:F2} TRY tutarındaki siparişlerde geçerlidir.");
@@ -219,6 +243,7 @@ public sealed class CouponService : ICouponService
         MinimumOrderAmount = c.MinimumOrderAmount,
         MaxDiscountAmount = c.MaxDiscountAmount,
         MaxUsageCount = c.MaxUsageCount,
+        MaxUsagePerUser = c.MaxUsagePerUser,
         CurrentUsageCount = c.CurrentUsageCount,
         StartDate = c.StartDate,
         EndDate = c.EndDate,

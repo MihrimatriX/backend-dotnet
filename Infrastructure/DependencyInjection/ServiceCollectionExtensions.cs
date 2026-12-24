@@ -4,6 +4,7 @@ using EcommerceBackend.Application.Abstractions.Email;
 using EcommerceBackend.Application.Abstractions.Messaging;
 using EcommerceBackend.Application.Options;
 using EcommerceBackend.Application.Security;
+using EcommerceBackend.Application.Services;
 using EcommerceBackend.Infrastructure.Caching;
 using EcommerceBackend.Infrastructure.Data;
 using EcommerceBackend.Infrastructure.Email;
@@ -34,6 +35,7 @@ public static class ServiceCollectionExtensions
         services.Configure<CatalogCacheOptions>(configuration.GetSection(CatalogCacheOptions.SectionName));
         services.Configure<EmailOptions>(configuration.GetSection(EmailOptions.SectionName));
         services.Configure<RefreshTokenOptions>(configuration.GetSection(RefreshTokenOptions.SectionName));
+        services.Configure<DataRetentionOptions>(configuration.GetSection(DataRetentionOptions.SectionName));
 
         var redisConnection = configuration.ResolveRedisConnectionString();
         var redisSection = configuration.GetSection(RedisInfrastructureOptions.SectionName)
@@ -47,7 +49,12 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton<ICatalogReadCache, RedisCatalogReadCache>();
         services.AddSingleton<ITotpService, TotpService>();
+        services.AddScoped<ISecondFactorService, SecondFactorService>();
         services.AddSingleton<IEmailSender, SmtpEmailSender>();
+        services.AddSingleton<EmailQueue>();
+        services.AddSingleton<IEmailQueue>(sp => sp.GetRequiredService<EmailQueue>());
+        services.AddHostedService(sp => sp.GetRequiredService<EmailQueue>());
+        services.AddPaymentGateway(configuration);
         services.AddScoped<IIntegrationEventPublisher, OutboxIntegrationEventPublisher>();
         services.AddScoped<OutboxProcessor>();
         services.AddHostedService<OutboxProcessorHostedService>();
@@ -57,8 +64,8 @@ public static class ServiceCollectionExtensions
 
         services.AddMassTransit(busConfiguration =>
         {
-            busConfiguration.AddConsumer<OrderPlacedConsumer>();
-            busConfiguration.AddConsumer<OrderStatusChangedConsumer>();
+            busConfiguration.AddConsumer<OrderPlacedConsumer>(c => c.UseMessageRetry(ConfigureEmailRetry));
+            busConfiguration.AddConsumer<OrderStatusChangedConsumer>(c => c.UseMessageRetry(ConfigureEmailRetry));
 
             if (string.Equals(transport, "RabbitMq", StringComparison.OrdinalIgnoreCase))
             {
@@ -71,10 +78,6 @@ public static class ServiceCollectionExtensions
                         h.Password(rabbit.Password);
                     });
 
-                    // Transport düzeyinde UseMessageRetry, host dururken gecikmeli yeniden denemelerle elenmiş IServiceProvider'a
-                    // scope açmaya çalışıp ObjectDisposedException logları üretebiliyor (özellikle test/WebApplicationFactory kapanışı).
-                    // Dayanıklılık gerekiyorsa RabbitMQ tarafında DLX/redelivery veya ayrı outbox/retry stratejisi tercih edilir.
-
                     cfg.ConfigureEndpoints(context);
                 });
             }
@@ -85,6 +88,26 @@ public static class ServiceCollectionExtensions
         });
 
         return services;
+    }
+
+    /// <summary>
+    /// Geçici SMTP hatalarında yaklaşık 1 dakika 40 saniye boyunca yeniden dener; sonra mesaj <c>*_error</c> kuyruğuna düşer.
+    /// Kapanış sırasındaki istisnalar denenmez: elenmiş IServiceProvider'a scope açmak yalnızca log kirliliği üretir.
+    /// </summary>
+    private static void ConfigureEmailRetry(IRetryConfigurator retry)
+    {
+        retry.Intervals(TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60));
+        retry.Ignore<ObjectDisposedException>();
+        retry.Ignore<OperationCanceledException>();
+    }
+
+    private static void AddPaymentGateway(this IServiceCollection services, IConfiguration configuration)
+    {
+        var payment = configuration.GetSection(PaymentOptions.SectionName).Get<PaymentOptions>() ?? new PaymentOptions();
+        if (!string.Equals(payment.Provider.Trim(), PaymentOptions.SimulatorProvider, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Bilinmeyen Payment:Provider: '{payment.Provider}'. Desteklenen: {PaymentOptions.SimulatorProvider}.");
+
+        services.AddScoped<IPaymentGateway, SimulatedPaymentGateway>();
     }
 
     public static IHealthChecksBuilder AddEcommerceInfrastructureHealthChecks(

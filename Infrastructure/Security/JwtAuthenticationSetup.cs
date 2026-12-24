@@ -69,7 +69,7 @@ public static class JwtAuthenticationSetup
         var state = await db.Users
             .AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.Email, u.Role, u.IsActive, u.TokensRevokedAt, u.RevokeExceptJti })
+            .Select(u => new { u.Email, u.IsEmailVerified, u.Role, u.IsActive, u.TokensRevokedAt, u.RevokeExceptJti })
             .FirstOrDefaultAsync(ct);
 
         if (state is null || !state.IsActive)
@@ -78,9 +78,9 @@ public static class JwtAuthenticationSetup
             return;
         }
 
-        // Rol değişikliği (ör. Admin → User) eski token'larda hemen geçerli olsun.
+        // Rol değişikliği (ör. Admin → User, yönetici e-postasının doğrulanması) eski token'larda hemen geçerli olsun.
         var tokenRole = principal.FindFirst(AuthClaimTypes.Role)?.Value;
-        var effectiveRole = authOptions.ResolveRole(state.Email.Trim().ToLowerInvariant(), state.Role);
+        var effectiveRole = authOptions.ResolveRole(state.Email.Trim().ToLowerInvariant(), state.IsEmailVerified, state.Role);
         if (!string.Equals(tokenRole, effectiveRole, StringComparison.Ordinal))
         {
             context.Fail("User role has changed.");

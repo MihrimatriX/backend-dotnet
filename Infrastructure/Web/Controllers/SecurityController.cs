@@ -41,6 +41,10 @@ namespace EcommerceBackend.Infrastructure.Web.Controllers
         public async Task<ActionResult<BaseResponseDto<string>>> DisableTwoFactor([FromBody] DisableTwoFactorDto disableTwoFactorDto) =>
             Respond(await _securityService.DisableTwoFactorAsync(CurrentUserId, disableTwoFactorDto));
 
+        [HttpPost("2fa/recovery-codes")]
+        public async Task<ActionResult<BaseResponseDto<RecoveryCodesDto>>> RegenerateRecoveryCodes([FromBody] RegenerateRecoveryCodesDto dto) =>
+            Respond(await _securityService.RegenerateRecoveryCodesAsync(CurrentUserId, dto));
+
         [HttpGet("login-history")]
         public async Task<ActionResult<BaseResponseDto<List<LoginHistoryDto>>>> GetLoginHistory(
             [FromQuery] int pageNumber = 1,

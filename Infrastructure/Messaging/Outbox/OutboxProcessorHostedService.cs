@@ -1,18 +1,21 @@
+using EcommerceBackend.Application.Options;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace EcommerceBackend.Infrastructure.Messaging.Outbox;
 
 public sealed class OutboxProcessorHostedService(
     IServiceScopeFactory scopeFactory,
+    IOptions<DataRetentionOptions> retentionOptions,
     ILogger<OutboxProcessorHostedService> logger) : BackgroundService
 {
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromHours(1);
-    private static readonly TimeSpan OutboxRetention = TimeSpan.FromDays(7);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("Outbox processor started.");
-        var lastCleanup = DateTime.UtcNow;
+        // İlk temizlik açılışta yapılır; sık yeniden başlayan süreçlerde de hiç atlanmaz.
+        var lastCleanup = DateTime.MinValue;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -25,9 +28,9 @@ public sealed class OutboxProcessorHostedService(
 
                 if (DateTime.UtcNow - lastCleanup >= CleanupInterval)
                 {
-                    var cleaned = await processor.CleanupExpiredRecordsAsync(OutboxRetention, stoppingToken).ConfigureAwait(false);
+                    var cleaned = await processor.CleanupExpiredRecordsAsync(retentionOptions.Value, stoppingToken).ConfigureAwait(false);
                     if (cleaned > 0)
-                        logger.LogInformation("Cleaned up {Count} expired outbox/revoked-token records.", cleaned);
+                        logger.LogInformation("Cleaned up {Count} expired outbox, token and login-history records.", cleaned);
                     lastCleanup = DateTime.UtcNow;
                 }
 

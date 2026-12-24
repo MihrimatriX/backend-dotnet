@@ -13,8 +13,8 @@ namespace EcommerceBackend.Application.DTOs
         [StringLength(72, ErrorMessage = "Password cannot exceed 72 characters")]
         public string Password { get; set; } = string.Empty;
 
-        /// <summary>Kullanıcıda 2FA etkinse 6 haneli TOTP doğrulama kodu.</summary>
-        [StringLength(16)]
+        /// <summary>Kullanıcıda 2FA etkinse 6 haneli TOTP kodu veya tek kullanımlık kurtarma kodu.</summary>
+        [StringLength(32)]
         public string? TwoFactorCode { get; set; }
     }
 

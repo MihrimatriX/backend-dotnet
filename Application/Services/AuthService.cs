@@ -26,23 +26,23 @@ namespace EcommerceBackend.Application.Services
         private readonly IJwtService _jwtService;
         private readonly AuthOptions _authOptions;
         private readonly RefreshTokenOptions _refreshTokenOptions;
-        private readonly ITotpService _totpService;
-        private readonly IEmailSender _emailSender;
+        private readonly ISecondFactorService _secondFactor;
+        private readonly IEmailQueue _emailQueue;
 
         public AuthService(
             ApplicationDbContext context,
             IJwtService jwtService,
             IOptions<AuthOptions> authOptions,
             IOptions<RefreshTokenOptions> refreshTokenOptions,
-            ITotpService totpService,
-            IEmailSender emailSender)
+            ISecondFactorService secondFactor,
+            IEmailQueue emailQueue)
         {
             _context = context;
             _jwtService = jwtService;
             _authOptions = authOptions.Value;
             _refreshTokenOptions = refreshTokenOptions.Value;
-            _totpService = totpService;
-            _emailSender = emailSender;
+            _secondFactor = secondFactor;
+            _emailQueue = emailQueue;
         }
 
         /// <summary>E-postalar kırpılıp küçük harfe çevrilerek saklanır ve karşılaştırılır (§2).</summary>
@@ -75,8 +75,7 @@ namespace EcommerceBackend.Application.Services
                         401);
                 }
 
-                if (string.IsNullOrWhiteSpace(user.TwoFactorSecret)
-                    || !_totpService.VerifyCode(user.TwoFactorSecret, loginRequest.TwoFactorCode))
+                if (!await _secondFactor.VerifyAsync(user, loginRequest.TwoFactorCode))
                 {
                     RecordLogin(user.Id, client, failureReason: "Invalid 2FA code");
                     await _context.SaveChangesAsync();
@@ -127,10 +126,10 @@ namespace EcommerceBackend.Application.Services
 
             if (isNewIp && (securitySettings?.LoginAlerts ?? true) && (securitySettings?.EmailNotifications ?? true))
             {
-                await _emailSender.SendAsync(
+                _emailQueue.Enqueue(new EmailMessage(
                     user.Email,
                     "Yeni cihazdan giriş bildirimi",
-                    $"Hesabınıza {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC tarihinde {client.IpAddress} IP adresinden giriş yapıldı.");
+                    $"Hesabınıza {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC tarihinde {client.IpAddress} IP adresinden giriş yapıldı."));
             }
 
             int? customLifetime = securitySettings is { SessionTimeout: > 0 } ? securitySettings.SessionTimeout : null;
@@ -146,7 +145,6 @@ namespace EcommerceBackend.Application.Services
                 return BaseResponseDto<AuthResponseDto>.Fail("Email is already taken", ErrorCodes.EmailTaken, 409);
 
             var now = DateTime.UtcNow;
-            var resolvedRole = _authOptions.ResolveRole(email);
             var user = new User
             {
                 Email = email,
@@ -157,7 +155,8 @@ namespace EcommerceBackend.Application.Services
                 Address = registerRequest.Address,
                 City = registerRequest.City,
                 PostalCode = registerRequest.PostalCode,
-                Role = resolvedRole,
+                // Auth:AdminEmails yetkisi burada verilmez; e-posta doğrulanınca ResolveRole üzerinden kazanılır.
+                Role = UserRoles.User,
                 LastPasswordChangedAt = now,
                 IsEmailVerified = false,
                 IsActive = true,
@@ -170,6 +169,9 @@ namespace EcommerceBackend.Application.Services
 
             var rawRefreshToken = IssueRefreshToken(user.Id, familyId: null, client);
             await _context.SaveChangesAsync();
+
+            if (_emailQueue.CanDeliver)
+                await SendEmailVerificationAsync(user);
 
             return BaseResponseDto<AuthResponseDto>.SuccessResult(
                 "User registered successfully",
@@ -273,16 +275,20 @@ namespace EcommerceBackend.Application.Services
         public async Task<BaseResponseDto<string>> ForgotPasswordAsync(ForgotPasswordRequestDto request)
         {
             const string genericMessage = "If an account exists for this email, a password reset link has been sent.";
+            // Hesabın varlığından bağımsız kontrol: gönderilemeyecek e-posta için "gönderildi" denmez.
+            if (!_emailQueue.CanDeliver)
+                return EmailUnavailable();
+
             var email = NormalizeEmail(request.Email);
             var user = await _context.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == email && u.IsActive);
             if (user == null)
                 return BaseResponseDto<string>.SuccessResult(genericMessage, genericMessage);
 
-            var rawToken = await CreateSecurityTokenAsync(user.Id, PurposePasswordReset, PasswordResetTokenTtl);
-            await _emailSender.SendAsync(
+            var rawToken = await CreateSecurityTokenAsync(user, PurposePasswordReset, PasswordResetTokenTtl);
+            _emailQueue.Enqueue(new EmailMessage(
                 user.Email,
                 "Şifre Sıfırlama Talebi",
-                $"Şifrenizi sıfırlamak için doğrulama kodunuz: {rawToken} (1 saat geçerlidir).");
+                $"Şifrenizi sıfırlamak için doğrulama kodunuz: {rawToken} (1 saat geçerlidir)."));
 
             return BaseResponseDto<string>.SuccessResult(genericMessage, genericMessage);
         }
@@ -298,7 +304,7 @@ namespace EcommerceBackend.Application.Services
                 return BaseResponseDto<string>.Fail("Invalid or expired reset token.", ErrorCodes.InvalidToken);
 
             var now = DateTime.UtcNow;
-            var tokenHash = SecurityTokenHasher.Hash(request.Token.Trim());
+            var tokenHash = HashSecurityToken(user.Email, request.Token);
             var tokenRow = await _context.UserSecurityTokens.FirstOrDefaultAsync(t =>
                 t.UserId == user.Id
                 && t.Purpose == PurposePasswordReset
@@ -342,13 +348,20 @@ namespace EcommerceBackend.Application.Services
             if (user.IsEmailVerified)
                 return BaseResponseDto<string>.SuccessResult("Email is already verified", "Email is already verified");
 
-            var rawToken = await CreateSecurityTokenAsync(user.Id, PurposeEmailVerification, EmailVerificationTokenTtl);
-            await _emailSender.SendAsync(
+            if (!_emailQueue.CanDeliver)
+                return EmailUnavailable();
+
+            await SendEmailVerificationAsync(user);
+            return BaseResponseDto<string>.SuccessResult("Verification email sent", "Verification email sent");
+        }
+
+        public async Task SendEmailVerificationAsync(User user)
+        {
+            var rawToken = await CreateSecurityTokenAsync(user, PurposeEmailVerification, EmailVerificationTokenTtl);
+            _emailQueue.Enqueue(new EmailMessage(
                 user.Email,
                 "E-posta Doğrulama",
-                $"E-posta adresinizi doğrulamak için kodunuz: {rawToken} (24 saat geçerlidir).");
-
-            return BaseResponseDto<string>.SuccessResult("Verification email sent", "Verification email sent");
+                $"E-posta adresinizi doğrulamak için kodunuz: {rawToken} (24 saat geçerlidir)."));
         }
 
         public async Task<BaseResponseDto<string>> VerifyEmailAsync(VerifyEmailRequestDto request)
@@ -359,7 +372,7 @@ namespace EcommerceBackend.Application.Services
                 return BaseResponseDto<string>.Fail("Invalid or expired verification token.", ErrorCodes.InvalidToken);
 
             var now = DateTime.UtcNow;
-            var tokenHash = SecurityTokenHasher.Hash(request.Token.Trim());
+            var tokenHash = HashSecurityToken(user.Email, request.Token);
             var tokenRow = await _context.UserSecurityTokens.FirstOrDefaultAsync(t =>
                 t.UserId == user.Id
                 && t.Purpose == PurposeEmailVerification
@@ -381,11 +394,24 @@ namespace EcommerceBackend.Application.Services
             return BaseResponseDto<string>.SuccessResult("Email verified successfully", "Email verified successfully");
         }
 
-        private async Task<string> CreateSecurityTokenAsync(int userId, string purpose, TimeSpan ttl)
+        /// <summary>
+        /// Karma e-postaya bağlıdır: A adresine gönderilen kod, hesap e-postası B'ye çevrildikten sonra B'yi doğrulayamaz
+        /// ve B'nin şifresini sıfırlayamaz.
+        /// </summary>
+        private static string HashSecurityToken(string email, string rawToken) =>
+            SecurityTokenHasher.Hash($"{NormalizeEmail(email)}:{rawToken.Trim()}");
+
+        private static BaseResponseDto<string> EmailUnavailable() =>
+            BaseResponseDto<string>.Fail(
+                "E-posta gönderimi şu anda kullanılamıyor. Lütfen destek ile iletişime geçin.",
+                ErrorCodes.EmailUnavailable,
+                503);
+
+        private async Task<string> CreateSecurityTokenAsync(User user, string purpose, TimeSpan ttl)
         {
             var now = DateTime.UtcNow;
             var existingUnused = await _context.UserSecurityTokens
-                .Where(t => t.UserId == userId && t.Purpose == purpose && t.UsedAtUtc == null && t.IsActive)
+                .Where(t => t.UserId == user.Id && t.Purpose == purpose && t.UsedAtUtc == null && t.IsActive)
                 .ToListAsync();
             foreach (var old in existingUnused)
             {
@@ -396,9 +422,9 @@ namespace EcommerceBackend.Application.Services
             var raw = SecurityTokenHasher.GenerateOpaqueToken();
             _context.UserSecurityTokens.Add(new UserSecurityToken
             {
-                UserId = userId,
+                UserId = user.Id,
                 Purpose = purpose,
-                TokenHash = SecurityTokenHasher.Hash(raw),
+                TokenHash = HashSecurityToken(user.Email, raw),
                 ExpiresAtUtc = now.Add(ttl),
                 IsActive = true,
                 CreatedAt = now,
@@ -430,7 +456,7 @@ namespace EcommerceBackend.Application.Services
 
         private AuthResponseDto CreateAuthResponse(User user, string refreshToken, int? expirationMinutes)
         {
-            var role = _authOptions.ResolveRole(NormalizeEmail(user.Email), user.Role);
+            var role = _authOptions.ResolveRole(NormalizeEmail(user.Email), user.IsEmailVerified, user.Role);
             return new AuthResponseDto
             {
                 Token = _jwtService.GenerateToken(user.Email, user.Id, role, expirationMinutes),

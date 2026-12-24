@@ -223,6 +223,8 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.Property(e => e.CouponCode).HasMaxLength(64).HasColumnName("coupon_code");
                 entity.Property(e => e.PaymentTransactionId).HasMaxLength(128).HasColumnName("payment_transaction_id");
                 entity.Property(e => e.PaymentStatus).HasMaxLength(32).HasColumnName("payment_status");
+                entity.Property(e => e.BuyerNameSnapshot).HasMaxLength(201).HasColumnName("buyer_name_snapshot");
+                entity.Property(e => e.BuyerEmailSnapshot).HasMaxLength(255).HasColumnName("buyer_email_snapshot");
                 entity.Property(e => e.ShippingAddressSnapshotJson).HasColumnName("shipping_address_snapshot_json");
                 entity.Property(e => e.BillingAddressSnapshotJson).HasColumnName("billing_address_snapshot_json");
                 entity.Property(e => e.PaymentMethodSnapshotJson).HasColumnName("payment_method_snapshot_json");
@@ -277,6 +279,9 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.Property(e => e.Discount).HasDefaultValue(0).HasColumnType("decimal(12,2)").HasColumnName("discount");
                 entity.Property(e => e.ProductNameSnapshot).HasMaxLength(200).HasColumnName("product_name_snapshot");
                 entity.Property(e => e.ProductImageUrlSnapshot).HasColumnName("product_image_url_snapshot");
+                entity.Property(e => e.ProductVariantId).HasColumnName("product_variant_id");
+                entity.Property(e => e.VariantNameSnapshot).HasMaxLength(150).HasColumnName("variant_name_snapshot");
+                entity.Property(e => e.VariantSkuSnapshot).HasMaxLength(64).HasColumnName("variant_sku_snapshot");
                 entity.Property(e => e.IsActive).HasColumnName("is_active");
                 entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP").HasColumnName("created_at");
                 entity.Property(e => e.UpdatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP").HasColumnName("updated_at");
@@ -291,6 +296,11 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.HasOne(e => e.Product)
                     .WithMany()
                     .HasForeignKey(e => e.ProductId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(e => e.ProductVariant)
+                    .WithMany()
+                    .HasForeignKey(e => e.ProductVariantId)
                     .OnDelete(DeleteBehavior.Restrict);
             });
 
@@ -591,6 +601,7 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.Property(e => e.Id).HasColumnName("id");
                 entity.Property(e => e.UserId).HasColumnName("user_id");
                 entity.Property(e => e.ProductId).HasColumnName("product_id");
+                entity.Property(e => e.ProductVariantId).HasColumnName("product_variant_id");
                 entity.Property(e => e.Quantity).HasColumnName("quantity");
                 entity.Property(e => e.IsActive).HasColumnName("is_active");
                 entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP").HasColumnName("created_at");
@@ -606,7 +617,18 @@ namespace EcommerceBackend.Infrastructure.Data
                     .HasForeignKey(e => e.ProductId)
                     .OnDelete(DeleteBehavior.Restrict);
 
-                entity.HasIndex(e => new { e.UserId, e.ProductId }).IsUnique();
+                entity.HasOne(e => e.ProductVariant)
+                    .WithMany()
+                    .HasForeignKey(e => e.ProductVariantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                // Benzersiz indekste NULL'lar farklı sayılır; varyantsız satır için ayrı filtreli indeks gerekir.
+                entity.HasIndex(e => new { e.UserId, e.ProductId })
+                    .IsUnique()
+                    .HasFilter("product_variant_id IS NULL");
+                entity.HasIndex(e => new { e.UserId, e.ProductId, e.ProductVariantId })
+                    .IsUnique()
+                    .HasFilter("product_variant_id IS NOT NULL");
             });
 
             modelBuilder.Entity<OutboxMessage>(entity =>
@@ -712,6 +734,7 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.Property(e => e.MinimumOrderAmount).HasColumnType("decimal(12,2)").HasColumnName("minimum_order_amount");
                 entity.Property(e => e.MaxDiscountAmount).HasColumnType("decimal(12,2)").HasColumnName("max_discount_amount");
                 entity.Property(e => e.MaxUsageCount).HasColumnName("max_usage_count");
+                entity.Property(e => e.MaxUsagePerUser).HasColumnName("max_usage_per_user");
                 entity.Property(e => e.CurrentUsageCount).HasDefaultValue(0).HasColumnName("current_usage_count").IsConcurrencyToken();
                 entity.Property(e => e.StartDate).HasColumnName("start_date");
                 entity.Property(e => e.EndDate).HasColumnName("end_date");
@@ -774,7 +797,7 @@ namespace EcommerceBackend.Infrastructure.Data
                 entity.Property(e => e.Color).HasMaxLength(50).HasColumnName("color");
                 entity.Property(e => e.Size).HasMaxLength(50).HasColumnName("size");
                 entity.Property(e => e.PriceOverride).HasColumnType("decimal(12,2)").HasColumnName("price_override");
-                entity.Property(e => e.StockQuantity).HasColumnName("stock_quantity");
+                entity.Property(e => e.StockQuantity).HasColumnName("stock_quantity").IsConcurrencyToken();
                 entity.Property(e => e.ImageUrl).HasColumnName("image_url");
                 entity.Property(e => e.IsActive).HasColumnName("is_active");
                 entity.Property(e => e.CreatedAt).HasDefaultValueSql("CURRENT_TIMESTAMP").HasColumnName("created_at");

@@ -27,9 +27,10 @@ public class OrderService : IOrderService
     private readonly IIntegrationEventPublisher _integrationEvents;
     private readonly ICartService _cartService;
     private readonly ICouponService _couponService;
-    private readonly ICheckoutPaymentSimulator _paymentSimulator;
+    private readonly IPaymentGateway _paymentGateway;
     private readonly ICatalogReadCache _catalogCache;
     private readonly CheckoutOptions _checkoutOptions;
+    private readonly AuthOptions _authOptions;
 
     public OrderService(
         ApplicationDbContext context,
@@ -37,18 +38,20 @@ public class OrderService : IOrderService
         IIntegrationEventPublisher integrationEvents,
         ICartService cartService,
         ICouponService couponService,
-        ICheckoutPaymentSimulator paymentSimulator,
+        IPaymentGateway paymentGateway,
         ICatalogReadCache catalogCache,
-        IOptions<CheckoutOptions> checkoutOptions)
+        IOptions<CheckoutOptions> checkoutOptions,
+        IOptions<AuthOptions> authOptions)
     {
         _context = context;
         _orderRepository = orderRepository;
         _integrationEvents = integrationEvents;
         _cartService = cartService;
         _couponService = couponService;
-        _paymentSimulator = paymentSimulator;
+        _paymentGateway = paymentGateway;
         _catalogCache = catalogCache;
         _checkoutOptions = checkoutOptions.Value;
+        _authOptions = authOptions.Value;
     }
 
     public async Task<BaseResponseDto<List<OrderDto>>> GetUserOrdersAsync(int userId)
@@ -81,12 +84,19 @@ public class OrderService : IOrderService
                 return IdempotentReplay(existing);
         }
 
-        // 2. Kalemler ürüne göre birleştirilir.
-        var lines = createOrderDto.Items
-            .GroupBy(i => i.ProductId)
-            .Select(g => (ProductId: g.Key, Quantity: g.Sum(x => x.Quantity)))
-            .OrderBy(l => l.ProductId)
-            .ToList();
+        var buyer = await _context.Users.AsNoTracking().FirstAsync(u => u.Id == userId);
+        if (_authOptions.RequireVerifiedEmailForCheckout && !buyer.IsEmailVerified)
+        {
+            return BaseResponseDto<OrderDto>.Fail(
+                "Sipariş verebilmek için e-posta adresinizi doğrulayın.",
+                ErrorCodes.EmailNotVerified,
+                403);
+        }
+
+        // 2. Kalemler ürün + varyanta göre birleştirilir.
+        var lines = SortLines(createOrderDto.Items
+            .GroupBy(i => (i.ProductId, i.VariantId))
+            .Select(g => new CheckoutLine(g.Key.ProductId, g.Key.VariantId, g.Sum(x => x.Quantity))));
         if (lines.Count == 0)
             return BaseResponseDto<OrderDto>.Fail("Sepette ürün yok.", ErrorCodes.EmptyOrder);
 
@@ -121,7 +131,7 @@ public class OrderService : IOrderService
             var strategy = _context.Database.CreateExecutionStrategy();
             var (order, error) = await strategy.ExecuteAsync(() =>
                 CheckoutAsync(
-                    userId,
+                    buyer,
                     createOrderDto.Notes,
                     createOrderDto.CouponCode,
                     key,
@@ -154,22 +164,33 @@ public class OrderService : IOrderService
         }
     }
 
+    private readonly record struct CheckoutLine(int ProductId, int? VariantId, int Quantity);
+
+    private static List<CheckoutLine> SortLines(IEnumerable<CheckoutLine> lines) =>
+        lines.OrderBy(l => l.ProductId).ThenBy(l => l.VariantId ?? 0).ToList();
+
     private async Task<(Order? Order, BaseResponseDto<OrderDto>? Error)> CheckoutAsync(
-        int userId,
+        User buyer,
         string? notes,
         string? couponCode,
         string? idempotencyKey,
-        IReadOnlyList<(int ProductId, int Quantity)> lines,
+        IReadOnlyList<CheckoutLine> lines,
         Address shippingAddress,
         Address billingAddress,
         PaymentMethod paymentMethod)
     {
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var productIds = lines.Select(l => l.ProductId).ToList();
+        var userId = buyer.Id;
+        var productIds = lines.Select(l => l.ProductId).Distinct().ToList();
         var products = await _context.Products
             .Where(p => productIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id);
+
+        var variantIds = lines.Where(l => l.VariantId != null).Select(l => l.VariantId!.Value).ToList();
+        var variants = variantIds.Count == 0
+            ? []
+            : await _context.ProductVariants.Where(v => variantIds.Contains(v.Id)).ToDictionaryAsync(v => v.Id);
 
         var now = DateTime.UtcNow;
         var order = new Order
@@ -180,6 +201,8 @@ public class OrderService : IOrderService
             ShippingAddressId = shippingAddress.Id,
             BillingAddressId = billingAddress.Id,
             PaymentMethodId = paymentMethod.Id,
+            BuyerNameSnapshot = $"{buyer.FirstName} {buyer.LastName}".Trim(),
+            BuyerEmailSnapshot = buyer.Email,
             ShippingAddressSnapshotJson = JsonSerializer.Serialize(AddressService.ToDto(shippingAddress), ApiJson.Options),
             BillingAddressSnapshotJson = JsonSerializer.Serialize(AddressService.ToDto(billingAddress), ApiJson.Options),
             PaymentMethodSnapshotJson = JsonSerializer.Serialize(PaymentMethodService.ToDto(paymentMethod), ApiJson.Options),
@@ -190,23 +213,36 @@ public class OrderService : IOrderService
         };
 
         decimal subtotal = 0;
-        foreach (var (productId, quantity) in lines)
+        foreach (var (productId, variantId, quantity) in lines)
         {
             if (!products.TryGetValue(productId, out var product) || !product.IsActive)
                 return (null, CheckoutFailed("Bir ürün artık satışta değil veya bulunamadı."));
 
-            if (product.UnitInStock < quantity)
-                return (null, CheckoutFailed($"Yetersiz stok: {product.ProductName}. Miktarı azaltın veya sepetten çıkarın."));
+            ProductVariant? variant = null;
+            if (variantId is { } id
+                && (!variants.TryGetValue(id, out variant) || !variant.IsActive || variant.ProductId != productId))
+            {
+                return (null, CheckoutFailed($"Seçilen varyant artık satışta değil: {product.ProductName}."));
+            }
 
-            var unitPrice = ProductPricing.EffectiveUnitPrice(product.UnitPrice, product.Discount);
+            if (ProductPricing.AvailableStock(product, variant) < quantity)
+            {
+                var label = variant == null ? product.ProductName : $"{product.ProductName} ({variant.VariantName})";
+                return (null, CheckoutFailed($"Yetersiz stok: {label}. Miktarı azaltın veya sepetten çıkarın."));
+            }
+
+            var unitPrice = ProductPricing.EffectiveUnitPrice(product, variant);
             order.OrderItems.Add(new OrderItem
             {
                 ProductId = productId,
+                ProductVariantId = variant?.Id,
                 Quantity = quantity,
                 UnitPrice = unitPrice,
                 Discount = 0,
                 ProductNameSnapshot = product.ProductName,
-                ProductImageUrlSnapshot = product.ImageUrl,
+                ProductImageUrlSnapshot = variant?.ImageUrl ?? product.ImageUrl,
+                VariantNameSnapshot = variant?.VariantName,
+                VariantSkuSnapshot = variant?.Sku,
                 CreatedAt = now,
                 UpdatedAt = now,
             });
@@ -219,7 +255,7 @@ public class OrderService : IOrderService
         decimal discountAmount = 0m;
         if (!string.IsNullOrWhiteSpace(couponCode))
         {
-            var (coupon, computedDiscount, couponError) = await _couponService.EvaluateForCheckoutAsync(couponCode, subtotal);
+            var (coupon, computedDiscount, couponError) = await _couponService.EvaluateForCheckoutAsync(userId, couponCode, subtotal);
             if (couponError != null)
                 return (null, couponError);
 
@@ -229,16 +265,13 @@ public class OrderService : IOrderService
 
         var discountedSubtotal = Math.Round(Math.Max(0m, subtotal - discountAmount), 2, MidpointRounding.AwayFromZero);
         var (_, shippingFee, grandTotal) = ShippingQuote.Calculate(discountedSubtotal, _checkoutOptions);
-        var payment = await _paymentSimulator.AuthorizeAsync(paymentMethod, grandTotal);
+        var payment = await _paymentGateway.AuthorizeAsync(paymentMethod, grandTotal);
         if (!payment.Approved)
             return (null, CheckoutFailed(payment.MessageTr));
 
-        // Stok düşümü; Product.UnitInStock eşzamanlılık belirteci olduğundan çakışma 409 CONFLICT olur.
-        foreach (var (productId, quantity) in lines)
-        {
-            products[productId].UnitInStock -= quantity;
-            products[productId].UpdatedAt = now;
-        }
+        // Stok düşümü; stok kolonları eşzamanlılık belirteci olduğundan çakışma 409 CONFLICT olur.
+        foreach (var (productId, variantId, quantity) in lines)
+            AdjustStock(products[productId], variantId is { } id ? variants[id] : null, -quantity, now);
 
         if (appliedCoupon != null)
         {
@@ -277,7 +310,7 @@ public class OrderService : IOrderService
 
     private async Task<BaseResponseDto<OrderDto>?> ValidateAgainstCartAsync(
         int userId,
-        IReadOnlyList<(int ProductId, int Quantity)> lines)
+        IReadOnlyList<CheckoutLine> lines)
     {
         var cart = (await _cartService.GetCartAsync(userId)).Data!;
         var cartLines = cart.Items.Where(i => i.Quantity > 0).ToList();
@@ -291,10 +324,7 @@ public class OrderService : IOrderService
                 ErrorCodes.CartUnavailable);
         }
 
-        var fromCart = cartLines
-            .OrderBy(i => i.ProductId)
-            .Select(i => (i.ProductId, i.Quantity))
-            .ToList();
+        var fromCart = SortLines(cartLines.Select(i => new CheckoutLine(i.ProductId, i.VariantId, i.Quantity)));
         if (!lines.SequenceEqual(fromCart))
         {
             return BaseResponseDto<OrderDto>.Fail(
@@ -341,7 +371,7 @@ public class OrderService : IOrderService
         return BaseResponseDto<OrderDto>.SuccessResult("Sipariş durumu güncellendi", ToDto(order));
     }
 
-    /// <summary>Müşteri iptali (§5.3): yalnızca Pending/Processing; stok ve ödeme iade edilir.</summary>
+    /// <summary>Müşteri iptali (§5.3): yalnızca Pending/Processing; stok, kupon hakkı ve ödeme iade edilir.</summary>
     public async Task<BaseResponseDto<string>> CancelOrderAsync(int orderId, int userId, string? reason)
     {
         var order = await FindOwnedOrderAsync(orderId, userId);
@@ -423,6 +453,7 @@ public class OrderService : IOrderService
             {
                 ProductId = item.ProductId,
                 ProductName = item.ProductName,
+                VariantName = item.VariantName,
                 Quantity = item.Quantity,
                 UnitPrice = item.UnitPrice,
                 GrossTotal = gross,
@@ -438,8 +469,8 @@ public class OrderService : IOrderService
             OrderNumber = dto.OrderNumber,
             OrderId = dto.Id,
             IssuedAt = order.CreatedAt,
-            BuyerName = dto.UserName,
-            BuyerEmail = dto.UserEmail,
+            BuyerName = order.BuyerNameSnapshot ?? dto.UserName,
+            BuyerEmail = order.BuyerEmailSnapshot ?? dto.UserEmail,
             BillingAddress = dto.BillingAddress ?? dto.ShippingAddress,
             ShippingAddress = dto.ShippingAddress,
             Lines = lines,
@@ -464,7 +495,7 @@ public class OrderService : IOrderService
     }
 
     /// <summary>
-    /// Durum geçişi: stok/ödeme iadesi, kargo/teslim alanları, kullanıcı bildirimi ve entegrasyon olayı.
+    /// Durum geçişi: stok/kupon/ödeme iadesi, kargo/teslim alanları, kullanıcı bildirimi ve entegrasyon olayı.
     /// </summary>
     private async Task<bool> ChangeStatusAsync(Order order, string next)
     {
@@ -476,12 +507,13 @@ public class OrderService : IOrderService
         if (OrderStatuses.RestoresStock(previous, next))
         {
             foreach (var line in order.OrderItems)
-            {
-                line.Product.UnitInStock += line.Quantity;
-                line.Product.UpdatedAt = DateTime.UtcNow;
-            }
+                AdjustStock(line.Product, line.ProductVariant, line.Quantity, DateTime.UtcNow);
             stockRestored = true;
         }
+
+        // İadede kupon kullanılmış sayılır; yalnızca iptal hakkı geri verir.
+        if (next == OrderStatuses.Cancelled && !string.IsNullOrEmpty(order.CouponCode))
+            await _couponService.ReleaseUsageAsync(order.CouponCode);
 
         var now = DateTime.UtcNow;
         order.Status = next;
@@ -491,7 +523,7 @@ public class OrderService : IOrderService
         if (next is OrderStatuses.Cancelled or OrderStatuses.Returned
             && !string.Equals(order.PaymentStatus, "Refunded", StringComparison.OrdinalIgnoreCase))
         {
-            var refund = await _paymentSimulator.RefundAsync(order.PaymentTransactionId, order.TotalAmount);
+            var refund = await _paymentGateway.RefundAsync(order.PaymentTransactionId, order.TotalAmount);
             if (refund.Succeeded)
                 order.PaymentStatus = "Refunded";
         }
@@ -530,6 +562,19 @@ public class OrderService : IOrderService
 
         MetricsController.IncrementOrders(next);
         return stockRestored;
+    }
+
+    private static void AdjustStock(Product product, ProductVariant? variant, int delta, DateTime now)
+    {
+        if (variant != null)
+        {
+            variant.StockQuantity += delta;
+            variant.UpdatedAt = now;
+            return;
+        }
+
+        product.UnitInStock += delta;
+        product.UpdatedAt = now;
     }
 
     private async Task<bool> ShouldSendOrderNotificationsAsync(int userId)
@@ -582,6 +627,9 @@ public class OrderService : IOrderService
             {
                 Id = item.Id,
                 ProductId = item.ProductId,
+                VariantId = item.ProductVariantId,
+                VariantName = item.VariantNameSnapshot,
+                Sku = item.VariantSkuSnapshot,
                 ProductName = !string.IsNullOrEmpty(item.ProductNameSnapshot)
                     ? item.ProductNameSnapshot
                     : item.Product?.ProductName ?? string.Empty,

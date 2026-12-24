@@ -44,7 +44,11 @@ namespace EcommerceBackend.Application.DTOs
     {
         public int Id { get; set; }
         public int ProductId { get; set; }
+        public int? VariantId { get; set; }
         public string ProductName { get; set; } = string.Empty;
+        /// <summary>Sipariş anındaki varyant adı ve SKU'su.</summary>
+        public string? VariantName { get; set; }
+        public string? Sku { get; set; }
         public string? ProductImageUrl { get; set; }
         public int Quantity { get; set; }
         /// <summary>Sipariş anındaki indirimli birim fiyat.</summary>
@@ -78,6 +82,9 @@ namespace EcommerceBackend.Application.DTOs
     {
         [Required(ErrorMessage = "Product ID is required")]
         public int ProductId { get; set; }
+
+        /// <summary>Boşsa ürünün kendisi satılır.</summary>
+        public int? VariantId { get; set; }
 
         [Required(ErrorMessage = "Quantity is required")]
         [Range(1, int.MaxValue, ErrorMessage = "Quantity must be at least 1")]
@@ -132,6 +139,7 @@ namespace EcommerceBackend.Application.DTOs
     {
         public int ProductId { get; set; }
         public string ProductName { get; set; } = string.Empty;
+        public string? VariantName { get; set; }
         public int Quantity { get; set; }
         public decimal UnitPrice { get; set; }
         public decimal NetTotal { get; set; }
