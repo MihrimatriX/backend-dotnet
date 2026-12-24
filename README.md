@@ -1,6 +1,6 @@
 # E-commerce Backend (.NET)
 
-.NET 9 e-ticaret REST API'si. [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)'deki ortak sözleşmeyi Spring ikiziyle (`backend-spring`) birebir uygular; vitrin (`temp-shop-net`) yalnızca API adresini değiştirerek ikisinden birine bağlanır.
+.NET 10 e-ticaret REST API'si. [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md)'deki ortak sözleşmeyi Spring ikiziyle (`backend-spring`) birebir uygular; vitrin (`temp-shop-net`) yalnızca API adresini değiştirerek ikisinden birine bağlanır.
 
 İnceleme raporu: https://mihrimatrix.github.io/backend-dotnet/
 
@@ -26,8 +26,6 @@ dotnet run --project EcommerceBackend.csproj
 ```
 
 `appsettings.Development.json`: SQLite (`ecommerce.db`), InMemory mesajlaşma, demo lojistik açık. `EnsureCreated` mevcut dosyaya yeni kolon eklemediği için eski dosyalar açılışta `SqliteCartItemsBootstrap` ile yükseltilir; yeni şema değişikliklerini oraya da ekleyin (ya da `ecommerce.db`'yi silin).
-
-> Makinede yalnızca .NET 10 runtime varsa: `DOTNET_ROLL_FORWARD=Major dotnet run ...`
 
 ### Docker (PostgreSQL + Redis + RabbitMQ + isteğe bağlı Monitoring)
 
